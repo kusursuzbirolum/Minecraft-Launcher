@@ -1,0 +1,39 @@
+name: Windows .exe Derlemesi
+
+on:
+  push:
+    branches:
+      - "main"
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  build-exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Ön yüz bağımlılıkları
+        run: npm install --legacy-peer-deps
+
+      - name: Tauri CLI kur
+        run: cargo install tauri-cli --version "^2.0" --locked
+
+      - name: NSIS (.exe) derle
+        run: cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis
+
+      - name: Setup .exe artifact yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kuzgun-Launcher-Windows-Setup
+          path: target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+          if-no-files-found: error

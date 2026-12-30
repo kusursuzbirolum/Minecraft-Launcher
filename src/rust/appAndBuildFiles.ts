@@ -791,7 +791,7 @@ async fn launch_instance(
                 .unwrap_or_else(|| "https://libraries.minecraft.net/".to_string());
             let dest = libraries_dir.join(&rel_path);
             core_tasks.push(DownloadTask {
-                url: format!("{}{rel_path}", base.trim_end_matches('/'), ),
+                url: format!("{}/{rel_path}", base.trim_end_matches('/')),
                 destination: dest.clone(),
                 expected_hash: None,
                 algo: HashAlgo::Sha1,
@@ -1096,7 +1096,7 @@ jobs:
           targets: x86_64-pc-windows-msvc
 
       - name: Ön yüz bağımlılıkları
-        run: npm install
+        run: npm install --legacy-peer-deps
 
       - name: Tauri CLI kur
         run: cargo install tauri-cli --version "^2.0" --locked
