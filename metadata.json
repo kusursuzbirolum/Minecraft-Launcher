@@ -1,0 +1,6 @@
+{
+  "name": "Kuzgun Launcher",
+  "description": "Rust ve Tauri tabanlı yüksek performanslı Minecraft başlatıcı, özel istemci katmanı ve Windows kurulum (.exe) mimarisi çalışma alanı.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
