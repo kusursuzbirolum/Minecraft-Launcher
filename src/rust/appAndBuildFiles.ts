@@ -1084,6 +1084,7 @@ on:
 jobs:
   build-exe:
     runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -1095,14 +1096,15 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
       - name: Ön yüz bağımlılıkları
         run: npm install --legacy-peer-deps
 
-      - name: Tauri CLI kur
-        run: cargo install tauri-cli --version "^2.0" --locked
-
-      - name: NSIS (.exe) derle
-        run: cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis
+      - name: NSIS (.exe) derle (hazır Tauri CLI)
+        run: npx --yes @tauri-apps/cli@2 build --target x86_64-pc-windows-msvc --bundles nsis
 
       - name: Setup .exe artifact yükle
         uses: actions/upload-artifact@v4
