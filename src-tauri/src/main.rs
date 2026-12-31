@@ -758,7 +758,7 @@ async fn launch_instance(
         "--username".into(),
         account.username,
         "--version".into(),
-        profile.mc_version,
+        profile.mc_version.clone(),
         "--gameDir".into(),
         game_dir.to_string_lossy().to_string(),
         "--assetsDir".into(),
