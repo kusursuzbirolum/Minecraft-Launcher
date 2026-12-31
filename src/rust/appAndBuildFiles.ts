@@ -13,7 +13,6 @@ resolver = "2"
 [workspace.package]
 version = "0.5.0"
 edition = "2021"
-license = "Apache-2.0"
 
 [profile.release]
 opt-level = 3
@@ -172,7 +171,7 @@ pub enum LauncherError {
 }
 
 impl Serialize for LauncherError {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    fn serialize<S>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
     {
@@ -950,7 +949,7 @@ async fn launch_instance(
     emit_stage(98, "Minecraft süreci başlatılıyor...");
     state
         .processes
-        .spawn_game(app, profile.id, java_bin, game_dir, jvm_args)
+        .spawn_game(app.clone(), profile.id, java_bin, game_dir, jvm_args)
         .await?;
     emit_stage(100, "Oyun çalışıyor.");
     Ok(())

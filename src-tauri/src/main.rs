@@ -580,7 +580,7 @@ async fn launch_instance(
     emit_stage(98, "Minecraft süreci başlatılıyor...");
     state
         .processes
-        .spawn_game(app, profile.id, java_bin, game_dir, jvm_args)
+        .spawn_game(app.clone(), profile.id, java_bin, game_dir, jvm_args)
         .await?;
     emit_stage(100, "Oyun çalışıyor.");
     Ok(())
