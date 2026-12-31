@@ -1,5 +1,7 @@
 use crate::core::discord::DiscordRpc;
+use crate::core::memtrim::{get_process_ram_mb, trim_process_ram_mb};
 use crate::error::{LauncherError, Result};
+use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -10,15 +12,27 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeSnapshot {
+    pub profile_id: Option<String>,
+    pub state: String,
+    pub progress: u8,
+    pub stage_label: String,
+    pub game_ram_mb: Option<u32>,
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Default)]
 pub struct ProcessManager {
     active: Arc<Mutex<HashMap<String, Child>>>,
+    pids: Arc<Mutex<HashMap<String, u32>>>,
     preparing: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
     last_errors: Arc<Mutex<HashMap<String, String>>>,
+    status: Arc<Mutex<Option<RuntimeSnapshot>>>,
 }
 
 impl ProcessManager {
-    /// Başlatma işlemini tekil olarak kaydeder ve iptal bayrağını döner.
     pub async fn begin_prepare(&self, profile_id: &str) -> Result<Arc<AtomicBool>> {
         if self.active.lock().await.contains_key(profile_id) {
             return Err(LauncherError::Process("Bu profil zaten çalışıyor.".into()));
@@ -32,7 +46,48 @@ impl ProcessManager {
         let cancel = Arc::new(AtomicBool::new(false));
         prep.insert(profile_id.to_string(), cancel.clone());
         self.last_errors.lock().await.remove(profile_id);
+        *self.status.lock().await = Some(RuntimeSnapshot {
+            profile_id: Some(profile_id.to_string()),
+            state: "preparing".into(),
+            progress: 5,
+            stage_label: "Profil ve hesap doğrulanıyor...".into(),
+            game_ram_mb: None,
+            error: None,
+        });
         Ok(cancel)
+    }
+
+    pub async fn set_stage(&self, profile_id: &str, progress: u8, label: &str) {
+        *self.status.lock().await = Some(RuntimeSnapshot {
+            profile_id: Some(profile_id.to_string()),
+            state: "preparing".into(),
+            progress,
+            stage_label: label.to_string(),
+            game_ram_mb: None,
+            error: None,
+        });
+    }
+
+    pub async fn set_failed(&self, profile_id: &str, error: String) {
+        *self.status.lock().await = Some(RuntimeSnapshot {
+            profile_id: Some(profile_id.to_string()),
+            state: "failed".into(),
+            progress: 0,
+            stage_label: String::new(),
+            game_ram_mb: None,
+            error: Some(error),
+        });
+    }
+
+    pub async fn set_idle(&self) {
+        *self.status.lock().await = Some(RuntimeSnapshot {
+            profile_id: None,
+            state: "idle".into(),
+            progress: 0,
+            stage_label: String::new(),
+            game_ram_mb: None,
+            error: None,
+        });
     }
 
     pub async fn finish_prepare(&self, profile_id: &str) {
@@ -47,6 +102,60 @@ impl ProcessManager {
         self.preparing.lock().await.keys().cloned().collect()
     }
 
+    pub async fn snapshot(&self) -> RuntimeSnapshot {
+        let active_pids: Vec<(String, u32)> = self
+            .pids
+            .lock()
+            .await
+            .iter()
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+
+        if let Some((pid_key, os_pid)) = active_pids.first() {
+            let ram = tokio::task::spawn_blocking(move || get_process_ram_mb(os_pid))
+                .await
+                .ok()
+                .flatten();
+            return RuntimeSnapshot {
+                profile_id: Some(pid_key.clone()),
+                state: "running".into(),
+                progress: 100,
+                stage_label: "Minecraft çalışıyor".into(),
+                game_ram_mb: ram,
+                error: None,
+            };
+        }
+
+        if let Some(st) = self.status.lock().await.clone() {
+            return st;
+        }
+
+        RuntimeSnapshot {
+            profile_id: None,
+            state: "idle".into(),
+            progress: 0,
+            stage_label: String::new(),
+            game_ram_mb: None,
+            error: None,
+        }
+    }
+
+    pub async fn trim_ram(&self, profile_id: Option<&str>) -> Option<(u32, u32)> {
+        let target_pid = {
+            let map = self.pids.lock().await;
+            if let Some(key) = profile_id {
+                map.get(key).copied()
+            } else {
+                map.values().next().copied()
+            }
+        }?;
+        tokio::task::spawn_blocking(move || trim_process_ram_mb(target_pid))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub async fn spawn_game(
         &self,
         app: AppHandle,
@@ -55,6 +164,7 @@ impl ProcessManager {
         java_bin: PathBuf,
         game_dir: PathBuf,
         args: Vec<String>,
+        auto_trim_ram: bool,
     ) -> Result<()> {
         if self.active.lock().await.contains_key(&profile_id) {
             return Err(LauncherError::Process("Bu profil zaten çalışıyor.".into()));
@@ -76,10 +186,22 @@ impl ProcessManager {
             .spawn()
             .map_err(|e| LauncherError::Process(format!("Java başlatılamadı: {e}")))?;
 
+        let os_pid = child.id();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
         self.active.lock().await.insert(profile_id.clone(), child);
+        if let Some(p) = os_pid {
+            self.pids.lock().await.insert(profile_id.clone(), p);
+        }
+        *self.status.lock().await = Some(RuntimeSnapshot {
+            profile_id: Some(profile_id.clone()),
+            state: "running".into(),
+            progress: 100,
+            stage_label: "Minecraft çalışıyor".into(),
+            game_ram_mb: os_pid.and_then(get_process_ram_mb),
+            error: None,
+        });
         let _ = app.emit(
             "game-state",
             serde_json::json!({ "profileId": &profile_id, "state": "running" }),
@@ -133,27 +255,44 @@ impl ProcessManager {
         }
 
         let map_ref = self.active.clone();
+        let pids_ref = self.pids.clone();
+        let status_ref = self.status.clone();
         let err_exit = self.last_errors.clone();
         let app_exit = app.clone();
         let pid_exit = profile_id.clone();
         tokio::spawn(async move {
             let mut ticks: u32 = 0;
             loop {
-                // İlk 10 saniyede hızlı çökme tespiti (250ms), sonrasında düşük CPU (800ms)
-                let sleep_ms = if ticks < 40 { 250 } else { 800 };
+                let sleep_ms = if ticks < 40 { 250 } else { 1000 };
                 ticks = ticks.saturating_add(1);
                 tokio::time::sleep(std::time::Duration::from_millis(sleep_ms)).await;
+
+                // Otomatik Windows RAM sıkıştırma (EmptyWorkingSet): ilk 12 sn sonra her 25 sn'de bir
+                if auto_trim_ram && ticks >= 42 && (ticks - 42) % 25 == 0 {
+                    if let Some(raw_pid) = os_pid {
+                        let _ = tokio::task::spawn_blocking(move || trim_process_ram_mb(raw_pid)).await;
+                    }
+                }
 
                 let mut guard = map_ref.lock().await;
                 match guard.get_mut(&pid_exit) {
                     Some(child) => match child.try_wait() {
                         Ok(Some(status)) => {
                             guard.remove(&pid_exit);
+                            pids_ref.lock().await.remove(&pid_exit);
                             drop(guard);
                             discord.clear().await;
                             let code = status.code();
                             let failed = code.map(|c| c != 0).unwrap_or(false);
                             let last_err = err_exit.lock().await.remove(&pid_exit);
+                            *status_ref.lock().await = Some(RuntimeSnapshot {
+                                profile_id: Some(pid_exit.clone()),
+                                state: if failed { "failed".into() } else { "idle".into() },
+                                progress: 0,
+                                stage_label: String::new(),
+                                game_ram_mb: None,
+                                error: if failed { last_err.clone() } else { None },
+                            });
                             let _ = app_exit.emit(
                                 "game-state",
                                 serde_json::json!({
@@ -168,8 +307,10 @@ impl ProcessManager {
                         Ok(None) => continue,
                         Err(_) => {
                             guard.remove(&pid_exit);
+                            pids_ref.lock().await.remove(&pid_exit);
                             drop(guard);
                             discord.clear().await;
+                            *status_ref.lock().await = None;
                             let _ = app_exit.emit(
                                 "game-state",
                                 serde_json::json!({ "profileId": &pid_exit, "state": "stopped" }),
@@ -178,6 +319,7 @@ impl ProcessManager {
                         }
                     },
                     None => {
+                        pids_ref.lock().await.remove(&pid_exit);
                         drop(guard);
                         discord.clear().await;
                         break;
@@ -195,16 +337,22 @@ impl ProcessManager {
             flag.store(true, Ordering::Relaxed);
             cancelled = true;
         }
+        self.pids.lock().await.remove(profile_id);
         let mut guard = self.active.lock().await;
         if let Some(mut child) = guard.remove(profile_id) {
             let _ = child.kill().await;
+            self.set_idle().await;
             return Ok(true);
+        }
+        if cancelled {
+            self.set_idle().await;
         }
         Ok(cancelled)
     }
 }
 
 /// Ultra düşük RAM ve hızlı açılış odaklı JVM bayrakları.
+/// `max_ram_mb <= 768` veya `"ultra500"` önayarında `SerialGC` kullanılır (G1GC'ye göre çok daha az yerel RAM harcar).
 pub fn build_gc_flags(min_ram_mb: u32, max_ram_mb: u32, preset: &str) -> Vec<String> {
     let clamped_min = min_ram_mb.min(max_ram_mb);
     let mut flags = vec![
@@ -212,8 +360,24 @@ pub fn build_gc_flags(min_ram_mb: u32, max_ram_mb: u32, preset: &str) -> Vec<Str
         format!("-Xmx{}M", max_ram_mb),
         "-Dlog4j2.formatMsgNoLookups=true".to_string(),
         "-Dsun.stdout.encoding=UTF-8".to_string(),
-        "-XX:+UnlockExperimentalVMOptions".to_string(),
     ];
+
+    if preset == "ultra500" || (preset == "lowmem" && max_ram_mb <= 768) {
+        // SerialGC + sıkı CodeCache/Metaspace sınırı (en düşük native JVM RSS)
+        flags.extend([
+            "-XX:+UseSerialGC".into(),
+            "-XX:ReservedCodeCacheSize=64M".into(),
+            "-XX:MaxMetaspaceSize=224M".into(),
+            "-XX:CompressedClassSpaceSize=64M".into(),
+            "-XX:SoftRefLRUPolicyMSPerMB=0".into(),
+            "-XX:MinHeapFreeRatio=5".into(),
+            "-XX:MaxHeapFreeRatio=10".into(),
+            "-XX:+DisableExplicitGC".into(),
+        ]);
+        return flags;
+    }
+
+    flags.push("-XX:+UnlockExperimentalVMOptions".to_string());
 
     match preset {
         "lowmem" => flags.extend([
@@ -228,8 +392,8 @@ pub fn build_gc_flags(min_ram_mb: u32, max_ram_mb: u32, preset: &str) -> Vec<Str
             "-XX:SoftRefLRUPolicyMSPerMB=0".into(),
             "-XX:MinHeapFreeRatio=5".into(),
             "-XX:MaxHeapFreeRatio=15".into(),
-            "-XX:ReservedCodeCacheSize=128M".into(),
-            "-XX:MaxMetaspaceSize=320M".into(),
+            "-XX:ReservedCodeCacheSize=96M".into(),
+            "-XX:MaxMetaspaceSize=256M".into(),
             "-XX:+DisableExplicitGC".into(),
             "-XX:+ParallelRefProcEnabled".into(),
         ]),

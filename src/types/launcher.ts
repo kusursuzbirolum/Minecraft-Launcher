@@ -6,7 +6,7 @@ export type ContentKind = 'mod' | 'resourcepack' | 'shaderpack' | 'datapack';
 
 export type ContentSort = 'relevance' | 'downloads' | 'updated' | 'newest' | 'follows';
 
-export type GcPreset = 'lowmem' | 'zgc' | 'aikar' | 'shenandoah' | 'minimal';
+export type GcPreset = 'ultra500' | 'lowmem' | 'zgc' | 'aikar' | 'shenandoah' | 'minimal';
 
 export type AppRoute = 'launcher' | 'profiles' | 'mods' | 'client' | 'settings';
 
@@ -147,6 +147,7 @@ export interface ClientProfile {
   maxFps: number;
   lowMemoryMode: boolean;
   autoApplyOnLaunch: boolean;
+  autoTrimRam: boolean;
   fullBright: boolean;
   hudEnabled: boolean;
   fpsHud: boolean;
@@ -166,6 +167,15 @@ export interface ClientProfile {
   hudOpacity: number;
   accentColor: string;
   hudCorner: HudCorner;
+}
+
+export interface RuntimeSnapshot {
+  profileId: string | null;
+  state: 'idle' | 'preparing' | 'running' | 'failed';
+  progress: number;
+  stageLabel: string;
+  gameRamMb: number | null;
+  error: string | null;
 }
 
 export interface LaunchLogEntry {

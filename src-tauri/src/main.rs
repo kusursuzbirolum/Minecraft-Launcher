@@ -23,7 +23,7 @@ use crate::core::downloader::{
     DownloadTask, HashAlgo,
 };
 use crate::core::java::ensure_java_runtime;
-use crate::core::jvm::{build_gc_flags, join_classpath, ProcessManager};
+use crate::core::jvm::{build_gc_flags, join_classpath, ProcessManager, RuntimeSnapshot};
 use crate::core::manifest::{
     current_native_classifier_key, maven_coord_to_path, rules_allow_current_os, AssetIndexFile,
     ManifestService, VersionSummary,
@@ -77,6 +77,7 @@ struct LaunchRequest {
     discord_rpc_enabled: Option<bool>,
     discord_app_id: Option<String>,
     verify_files: Option<bool>,
+    auto_trim_ram: Option<bool>,
 }
 
 #[derive(serde::Deserialize)]
@@ -330,6 +331,19 @@ async fn get_running_profiles(
         }
     }
     Ok(running)
+}
+
+#[tauri::command]
+async fn get_launch_snapshot(state: State<'_, Arc<AppState>>) -> Result<RuntimeSnapshot> {
+    Ok(state.processes.snapshot().await)
+}
+
+#[tauri::command]
+async fn trim_game_ram(
+    state: State<'_, Arc<AppState>>,
+    profile_id: Option<String>,
+) -> Result<Option<(u32, u32)>> {
+    Ok(state.processes.trim_ram(profile_id.as_deref()).await)
 }
 
 #[tauri::command]
@@ -614,6 +628,11 @@ async fn launch_instance(
 
     if let Err(err) = &result {
         let was_cancelled = cancel_flag.load(Ordering::Relaxed);
+        if was_cancelled {
+            state.processes.set_idle().await;
+        } else {
+            state.processes.set_failed(&profile_id, err.to_string()).await;
+        }
         let _ = app.emit(
             "game-state",
             serde_json::json!({
@@ -635,6 +654,15 @@ async fn run_launch_pipeline(
 ) -> Result<()> {
     let emit_stage = |pct: u8, msg: &str| {
         let _ = app.emit("launch-progress", serde_json::json!({ "percent": pct, "message": msg }));
+    };
+    let state_stage = state.clone();
+    let profile_id_stage = req.profile_id.clone();
+    let record_stage = move |pct: u8, msg: String| {
+        let st = state_stage.clone();
+        let pid = profile_id_stage.clone();
+        tokio::spawn(async move {
+            st.processes.set_stage(&pid, pct, &msg).await;
+        });
     };
     let check_cancel = || -> Result<()> {
         if cancel.load(Ordering::Relaxed) {
@@ -679,6 +707,7 @@ async fn run_launch_pipeline(
     tokio::fs::create_dir_all(&versions_dir).await?;
 
     emit_stage(12, "Sürüm ve modloader manifestleri hazırlanıyor...");
+    state.processes.set_stage(&req.profile_id, 12, "Sürüm ve modloader manifestleri hazırlanıyor...").await;
     let loader_ver = if profile.loader_version == "—" || profile.loader_version.is_empty() {
         None
     } else {
@@ -692,7 +721,9 @@ async fn run_launch_pipeline(
     check_cancel()?;
 
     let java_major = meta.java_major();
-    emit_stage(20, &format!("Java {java_major} kontrol ediliyor..."));
+    let java_msg = format!("Java {java_major} kontrol ediliyor...");
+    emit_stage(20, &java_msg);
+    state.processes.set_stage(&req.profile_id, 20, &java_msg).await;
     let app_java = app.clone();
     let java_bin = ensure_java_runtime(&state.http, java_major, &state.runtimes_dir(), move |msg| {
         let _ = app_java.emit("launch-progress", serde_json::json!({ "percent": 22, "message": msg }));
@@ -777,14 +808,19 @@ async fn run_launch_pipeline(
         }
     }
 
-    emit_stage(28, if fast_verify { "Kütüphaneler kontrol ediliyor..." } else { "Kütüphaneler doğrulanıyor (SHA-1)..." });
+    let lib_msg = if fast_verify { "Kütüphaneler kontrol ediliyor..." } else { "Kütüphaneler doğrulanıyor (SHA-1)..." };
+    emit_stage(28, lib_msg);
+    state.processes.set_stage(&req.profile_id, 28, lib_msg).await;
     let app_dl = app.clone();
+    let rec_dl = record_stage.clone();
     download_batch_with_cancel(state.http.clone(), core_tasks, 16, fast_verify, Some(cancel.clone()), move |done, total| {
         let pct = 28 + ((done as f32 / total as f32) * 32.0) as u8;
+        let msg = format!("Kütüphane {done}/{total}");
         let _ = app_dl.emit(
             "launch-progress",
-            serde_json::json!({ "percent": pct, "message": format!("Kütüphane {done}/{total}") }),
+            serde_json::json!({ "percent": pct, "message": &msg }),
         );
+        rec_dl(pct, msg);
     })
     .await?;
 
@@ -794,6 +830,7 @@ async fn run_launch_pipeline(
     let natives_stamp = natives_dir.join(format!(".barium-natives-{}", profile.mc_version));
     if !native_archives.is_empty() && (!fast_verify || !natives_stamp.exists()) {
         emit_stage(62, "Native kütüphaneler çıkartılıyor...");
+        state.processes.set_stage(&req.profile_id, 62, "Native kütüphaneler çıkartılıyor...").await;
         let archives_owned = native_archives;
         let natives_dir_owned = natives_dir.clone();
         let stamp_owned = natives_stamp;
@@ -843,14 +880,19 @@ async fn run_launch_pipeline(
             })
             .collect();
 
-        emit_stage(68, if fast_verify { "Oyun varlıkları kontrol ediliyor..." } else { "Oyun varlıkları doğrulanıyor..." });
+        let asset_msg = if fast_verify { "Oyun varlıkları kontrol ediliyor..." } else { "Oyun varlıkları doğrulanıyor..." };
+        emit_stage(68, asset_msg);
+        state.processes.set_stage(&req.profile_id, 68, asset_msg).await;
         let app_assets = app.clone();
+        let rec_assets = record_stage.clone();
         download_batch_with_cancel(state.http.clone(), asset_tasks, 28, fast_verify, Some(cancel.clone()), move |done, total| {
             let pct = 68 + ((done as f32 / total as f32) * 24.0) as u8;
+            let msg = format!("Varlık {done}/{total}");
             let _ = app_assets.emit(
                 "launch-progress",
-                serde_json::json!({ "percent": pct, "message": format!("Varlık {done}/{total}") }),
+                serde_json::json!({ "percent": pct, "message": &msg }),
             );
+            rec_assets(pct, msg);
         })
         .await?;
         asset_ref.id.clone()
@@ -861,9 +903,11 @@ async fn run_launch_pipeline(
     check_cancel()?;
 
     // Barium Client düşük RAM ayarlarını otomatik uygula
+    let mut auto_trim_ram = req.auto_trim_ram.unwrap_or(true);
     let client_cfg_path = game_dir.join("barium-client.json");
     if client_cfg_path.exists() {
         if let Ok(cfg) = ClientProfile::load(&client_cfg_path).await {
+            auto_trim_ram = cfg.auto_trim_ram;
             if cfg.auto_apply_on_launch {
                 let _ = cfg.apply_to_options_txt(&game_dir).await;
             }
@@ -882,6 +926,7 @@ async fn run_launch_pipeline(
         .unwrap_or(&req.extra_args);
 
     emit_stage(94, "JVM ve güvenlik ayarları hazırlanıyor...");
+    state.processes.set_stage(&req.profile_id, 94, "JVM ve güvenlik ayarları hazırlanıyor...").await;
     let mut jvm_args = vec![
         format!("-Djava.library.path={}", natives_dir.to_string_lossy()),
         "-Dminecraft.launcher.brand=barium-launcher".to_string(),
@@ -944,6 +989,7 @@ async fn run_launch_pipeline(
     check_cancel()?;
 
     emit_stage(98, "Minecraft başlatılıyor...");
+    state.processes.set_stage(&req.profile_id, 98, "Minecraft başlatılıyor...").await;
     let stamp = chrono::Utc::now().format("%Y-%m-%d %H:%M").to_string();
     if let Some(p) = all_profiles.iter_mut().find(|p| p.id == req.profile_id) {
         p.last_played = stamp.clone();
@@ -969,6 +1015,7 @@ async fn run_launch_pipeline(
             java_bin,
             game_dir,
             jvm_args,
+            auto_trim_ram,
         )
         .await?;
 
@@ -1024,6 +1071,8 @@ fn main() {
             delete_profile_asset,
             import_profile_file,
             get_running_profiles,
+            get_launch_snapshot,
+            trim_game_ram,
             list_accounts,
             add_offline_account,
             login_elyby,

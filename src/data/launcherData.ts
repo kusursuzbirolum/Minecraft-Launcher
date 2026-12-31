@@ -59,7 +59,7 @@ export const SORT_OPTIONS = [
   { id: 'relevance', label: 'En İlgili' },
 ] as const;
 
-export const RAM_PRESETS = [1024, 1536, 2048, 4096, 6144, 8192] as const;
+export const RAM_PRESETS = [512, 768, 1024, 1536, 2048, 4096, 6144, 8192] as const;
 
 export const RESOLUTION_PRESETS = [
   { label: '1280 × 720', width: 1280, height: 720 },
@@ -69,9 +69,9 @@ export const RESOLUTION_PRESETS = [
 ] as const;
 
 export const DEFAULT_JVM_CONFIG: JvmConfig = {
-  minRamMb: 256,
-  maxRamMb: 1536,
-  gcPreset: 'lowmem',
+  minRamMb: 128,
+  maxRamMb: 512,
+  gcPreset: 'ultra500',
   width: 1280,
   height: 720,
   fullscreen: false,
@@ -83,18 +83,19 @@ export const DEFAULT_JVM_CONFIG: JvmConfig = {
 };
 
 export const DEFAULT_CLIENT_PROFILE: ClientProfile = {
-  schemaVersion: 3,
+  schemaVersion: 4,
   entityShadows: false,
-  smoothLighting: true,
+  smoothLighting: false,
   bobView: false,
-  fovEffectScale: 0.25,
-  screenEffectScale: 0.4,
-  renderDistance: 8,
+  fovEffectScale: 0,
+  screenEffectScale: 0.2,
+  renderDistance: 6,
   simulationDistance: 5,
   biomeBlendRadius: 0,
-  maxFps: 160,
+  maxFps: 140,
   lowMemoryMode: true,
   autoApplyOnLaunch: true,
+  autoTrimRam: true,
   fullBright: false,
   hudEnabled: true,
   fpsHud: true,
@@ -175,9 +176,24 @@ export const CLIENT_PRESETS: { id: string; label: string; desc: string; values: 
 
 export const GC_PRESETS = [
   {
+    id: 'ultra500',
+    label: 'Maks. ~500 MB (SerialGC · En Hafif)',
+    description: 'Saf Rust RAM sıkıştırma + SerialGC + sıkı Metaspace/CodeCache. Ağır mod paketlerinde 768–1024 MB seçin.',
+    flags: [
+      '-XX:+UseSerialGC',
+      '-XX:ReservedCodeCacheSize=64M',
+      '-XX:MaxMetaspaceSize=224M',
+      '-XX:CompressedClassSpaceSize=64M',
+      '-XX:SoftRefLRUPolicyMSPerMB=0',
+      '-XX:MinHeapFreeRatio=5',
+      '-XX:MaxHeapFreeRatio=10',
+      '-XX:+DisableExplicitGC',
+    ],
+  },
+  {
     id: 'lowmem',
-    label: 'Ultra Düşük RAM (Önerilen)',
-    description: '2M region, string deduplication ve code-cache sınırı ile minimum RAM & hızlı açılış.',
+    label: 'Düşük RAM (G1GC · Modlu)',
+    description: '2M region, string deduplication ve code-cache sınırı ile dengeli modlu performans.',
     flags: [
       '-XX:+UseG1GC',
       '-XX:G1HeapRegionSize=2M',
@@ -190,8 +206,8 @@ export const GC_PRESETS = [
       '-XX:SoftRefLRUPolicyMSPerMB=0',
       '-XX:MinHeapFreeRatio=5',
       '-XX:MaxHeapFreeRatio=15',
-      '-XX:ReservedCodeCacheSize=128M',
-      '-XX:MaxMetaspaceSize=320M',
+      '-XX:ReservedCodeCacheSize=96M',
+      '-XX:MaxMetaspaceSize=256M',
       '-XX:+DisableExplicitGC',
       '-XX:+ParallelRefProcEnabled',
     ],

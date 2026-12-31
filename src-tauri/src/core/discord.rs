@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Sıfır dış bağımlılıklı, ultra düşük RAM tüketimli Discord Rich Presence IPC istemcisi.
-/// Windows Named Pipe (`\\.\pipe\discord-ipc-0..9`) ve Unix soket (`discord-ipc-0..9`) kullanır.
-/// Tüm bloklayıcı pipe G/Ç işlemleri `spawn_blocking` üzerinde çalıştığı için UI/Tokio asla donmaz.
+/// Not: Discord IPC el sıkışması gerçek bir Discord Developer Portal Application ID gerektirir.
+/// Başka bir uygulamaya ait ("Music" vb.) sahte ID kullanılmaz; ID boşsa bağlantı sessizce atlanır.
 #[derive(Clone)]
 pub struct DiscordRpc {
     state: Arc<Mutex<RpcState>>,
@@ -20,14 +20,12 @@ struct RpcState {
     pipe: Option<std::os::unix::net::UnixStream>,
 }
 
-const DEFAULT_DISCORD_APP_ID: &str = "1340000000000000000";
-
 impl Default for DiscordRpc {
     fn default() -> Self {
         Self {
             state: Arc::new(Mutex::new(RpcState {
                 enabled: true,
-                app_id: DEFAULT_DISCORD_APP_ID.to_string(),
+                app_id: String::new(),
                 active_details: None,
                 pipe: None,
             })),
@@ -103,6 +101,10 @@ fn send_frame(
     Ok(())
 }
 
+fn is_valid_app_id(id: &str) -> bool {
+    id.len() >= 15 && id.chars().all(|c| c.is_ascii_digit())
+}
+
 impl DiscordRpc {
     pub async fn configure(&self, enabled: bool, app_id: Option<String>) {
         let state = self.state.clone();
@@ -111,13 +113,12 @@ impl DiscordRpc {
                 return;
             };
             st.enabled = enabled;
-            if let Some(id) = app_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-                if st.app_id != id {
-                    st.app_id = id;
-                    st.pipe = None;
-                }
+            let cleaned = app_id.unwrap_or_default().trim().to_string();
+            if st.app_id != cleaned {
+                st.app_id = cleaned;
+                Self::clear_locked(&mut st);
             }
-            if !enabled {
+            if !enabled || !is_valid_app_id(&st.app_id) {
                 Self::clear_locked(&mut st);
             } else if let Some((details, state_text, start_ts)) = st.active_details.clone() {
                 Self::push_activity_locked(&mut st, &details, &state_text, start_ts);
@@ -127,7 +128,7 @@ impl DiscordRpc {
     }
 
     pub async fn set_playing(&self, profile_name: &str, mc_version: &str, loader: &str) {
-        let details = format!("{} oynuyor", profile_name);
+        let details = format!("{} · Barium Launcher", profile_name);
         let loader_label = match loader {
             "fabric" => "Fabric",
             "quilt" => "Quilt",
@@ -144,7 +145,7 @@ impl DiscordRpc {
                 return;
             };
             st.active_details = Some((details.clone(), state_text.clone(), start_ts));
-            if st.enabled {
+            if st.enabled && is_valid_app_id(&st.app_id) {
                 Self::push_activity_locked(&mut st, &details, &state_text, start_ts);
             }
         })
@@ -164,6 +165,9 @@ impl DiscordRpc {
     }
 
     fn ensure_connected_locked(st: &mut RpcState) -> bool {
+        if !is_valid_app_id(&st.app_id) {
+            return false;
+        }
         if st.pipe.is_some() {
             return true;
         }
@@ -198,6 +202,7 @@ impl DiscordRpc {
                     "state": state_text,
                     "timestamps": { "start": start_ts },
                     "assets": {
+                        "large_image": "barium_logo",
                         "large_text": "Barium Launcher"
                     }
                 }

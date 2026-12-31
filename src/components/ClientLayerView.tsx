@@ -1,30 +1,29 @@
 import { useEffect, useState } from 'react';
-import { Loader2, PackagePlus, Save } from 'lucide-react';
+import { Loader2, PackagePlus, Save, Sparkles } from 'lucide-react';
 import {
   CLIENT_PRESETS,
   DEFAULT_CLIENT_PROFILE,
-  HERO_BANNER_IMAGE,
-  HUD_ACCENT_COLORS,
 } from '../data/launcherData';
 import { tauriApi } from '../lib/tauriBridge';
-import { ClientProfile, HudCorner, LauncherProfile } from '../types/launcher';
+import { ClientProfile, LauncherProfile } from '../types/launcher';
 
 interface ClientLayerViewProps {
   inTauri: boolean;
   activeProfile: LauncherProfile | undefined;
+  launchState: 'idle' | 'preparing' | 'running';
+  gameRamMb: number | null;
+  trimStatus: string | null;
+  onTrimRam: () => void;
   onProfilesUpdated: () => void;
 }
-
-const CORNERS: { id: HudCorner; label: string }[] = [
-  { id: 'top-left', label: 'Sol Üst' },
-  { id: 'top-right', label: 'Sağ Üst' },
-  { id: 'bottom-left', label: 'Sol Alt' },
-  { id: 'bottom-right', label: 'Sağ Alt' },
-];
 
 export function ClientLayerView({
   inTauri,
   activeProfile,
+  launchState,
+  gameRamMb,
+  trimStatus,
+  onTrimRam,
   onProfilesUpdated,
 }: ClientLayerViewProps) {
   const [config, setConfig] = useState<ClientProfile>(DEFAULT_CLIENT_PROFILE);
@@ -53,7 +52,7 @@ export function ClientLayerView({
       });
       setStatus({
         type: 'ok',
-        text: 'barium-client.json ve options.txt güncellendi. Oyun içinde Right Shift ile HUD menüsünü açabilirsin.',
+        text: 'Saf Rust Barium ayarları (barium-client.json ve options.txt) kaydedilip uygulandı.',
       });
     } catch (err) {
       setStatus({ type: 'error', text: String(err) });
@@ -78,7 +77,7 @@ export function ClientLayerView({
         type: 'ok',
         text:
           res.skipped.length > 0
-            ? `Düşük RAM performans paketi kuruldu (${count} toplam). Atlanan: ${res.skipped.join(', ')}`
+            ? `Performans paketi kuruldu (${count} toplam). Atlanan: ${res.skipped.join(', ')}`
             : `FerriteCore, Lithium, Sodium, ImmediatelyFast ve EntityCulling kuruldu (${count} toplam).`,
       });
     } catch (err) {
@@ -122,26 +121,15 @@ export function ClientLayerView({
     </div>
   );
 
-  const cornerPosClass =
-    config.hudCorner === 'top-right'
-      ? 'top-3 right-3 items-end'
-      : config.hudCorner === 'bottom-left'
-        ? 'bottom-3 left-3 items-start'
-        : config.hudCorner === 'bottom-right'
-          ? 'bottom-3 right-3 items-end'
-          : 'top-3 left-3 items-start';
-
-  const panelBg = `rgba(11, 15, 20, ${(config.hudOpacity / 100).toFixed(2)})`;
-
   return (
     <div className="space-y-7">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="font-display text-2xl font-semibold tracking-tight text-[#F1F5F9]">
-            Barium Client
+            Barium Client · Saf Rust
           </h1>
-          <p className="mt-1 text-sm text-[#94A3B8]">
-            Oyun içi HUD menüsü (<kbd className="rounded border border-[#232E3D] bg-[#121820] px-1.5 py-0.5 font-mono text-[11px] text-[#E2E8F0]">Right Shift</kbd>), yumuşak zoom (<kbd className="rounded border border-[#232E3D] bg-[#121820] px-1.5 py-0.5 font-mono text-[11px] text-[#E2E8F0]">C</kbd>) ve ultra düşük RAM optimizasyonu.
+          <p className="mt-1 max-w-2xl text-sm text-[#94A3B8]">
+            Ek Java modu (.jar) olmadan doğrudan Rust ile çalışan Win32 bellek sıkıştırma, SerialGC ultra düşük RAM modu ve otomatik <span className="font-mono text-[#CBD5E1]">options.txt</span> optimizasyonu.
           </p>
         </div>
 
@@ -156,228 +144,70 @@ export function ClientLayerView({
         </button>
       </div>
 
-      {/* Interactive Live HUD Preview */}
-      <section className="overflow-hidden rounded-xl border border-[#232E3D] bg-[#121820]">
-        <div className="relative h-56 w-full overflow-hidden sm:h-64">
-          <img
-            src={HERO_BANNER_IMAGE}
-            alt="Barium Client oyun içi HUD önizlemesi"
-            referrerPolicy="no-referrer"
-            className="h-full w-full object-cover object-center opacity-70"
-          />
-          <div
-            className="absolute inset-0 bg-gradient-to-t from-[#0B0F14]/80 via-[#0B0F14]/25 to-[#0B0F14]/40"
-            aria-hidden="true"
-          />
-
-          {config.hudEnabled ? (
-            <>
-              <div
-                className={`absolute flex flex-col gap-1.5 transition-all ${cornerPosClass}`}
-                style={{ transform: `scale(${config.hudScale})`, transformOrigin: config.hudCorner.replace('-', ' ') }}
-              >
-                {config.fpsHud && (
-                  <div
-                    className="rounded-[2px] px-2.5 py-1 font-mono text-xs font-medium text-[#F1F5F9] tabular-nums"
-                    style={{
-                      backgroundColor: panelBg,
-                      boxShadow: `inset 2px 0 0 ${config.accentColor}`,
-                    }}
-                  >
-                    240 FPS
-                  </div>
-                )}
-                {config.coordsHud && (
-                  <div
-                    className="rounded-[2px] px-2.5 py-1 font-mono text-xs font-medium text-[#F1F5F9] tabular-nums"
-                    style={{
-                      backgroundColor: panelBg,
-                      boxShadow: `inset 2px 0 0 ${config.accentColor}`,
-                    }}
-                  >
-                    128, 68, -42
-                  </div>
-                )}
-                {config.memoryHud && (
-                  <div
-                    className="rounded-[2px] px-2.5 py-1 font-mono text-xs font-medium text-[#F1F5F9] tabular-nums"
-                    style={{
-                      backgroundColor: panelBg,
-                      boxShadow: `inset 2px 0 0 ${config.accentColor}`,
-                    }}
-                  >
-                    742/2048 MB
-                  </div>
-                )}
-                {config.cpsHud && (
-                  <div
-                    className="rounded-[2px] px-2.5 py-1 font-mono text-xs font-medium text-[#F1F5F9] tabular-nums"
-                    style={{
-                      backgroundColor: panelBg,
-                      boxShadow: `inset 2px 0 0 ${config.accentColor}`,
-                    }}
-                  >
-                    8 | 4 CPS
-                  </div>
-                )}
-                {config.directionHud && (
-                  <div
-                    className="rounded-[2px] px-2.5 py-1 font-mono text-xs font-medium text-[#F1F5F9]"
-                    style={{
-                      backgroundColor: panelBg,
-                      boxShadow: `inset 2px 0 0 ${config.accentColor}`,
-                    }}
-                  >
-                    K (North)
-                  </div>
-                )}
-                {config.biomeHud && (
-                  <div
-                    className="rounded-[2px] px-2.5 py-1 font-mono text-xs font-medium text-[#F1F5F9]"
-                    style={{
-                      backgroundColor: panelBg,
-                      boxShadow: `inset 2px 0 0 ${config.accentColor}`,
-                    }}
-                  >
-                    plains
-                  </div>
-                )}
-              </div>
-
-              {config.keystrokesHud && (
-                <div className="absolute bottom-3 left-3 flex flex-col items-center gap-1 font-mono text-[10px] font-semibold text-[#F1F5F9]">
-                  <div
-                    className="flex h-6 w-6 items-center justify-center rounded-[2px]"
-                    style={{ backgroundColor: config.accentColor, color: '#0B0F14' }}
-                  >
-                    W
-                  </div>
-                  <div className="flex gap-1">
-                    {['A', 'S', 'D'].map((k) => (
-                      <div
-                        key={k}
-                        className="flex h-6 w-6 items-center justify-center rounded-[2px]"
-                        style={{ backgroundColor: panelBg }}
-                      >
-                        {k}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {config.armorHud && (
-                <div
-                  className="absolute bottom-3 right-3 rounded-[2px] px-2 py-1 font-mono text-[10px] text-[#CBD5E1] tabular-nums"
-                  style={{
-                    backgroundColor: panelBg,
-                    boxShadow: `inset 2px 0 0 ${config.accentColor}`,
-                  }}
-                >
-                  Zırh 100%
-                </div>
-              )}
-            </>
-          ) : (
-            <div className="absolute inset-0 flex items-center justify-center">
-              <span className="rounded-lg bg-[#0B0F14]/80 px-4 py-2 text-xs text-[#94A3B8]">
-                Oyun içi HUD kapalı
+      {/* Live Rust Memory Monitor */}
+      <section className="grid grid-cols-1 gap-4 rounded-xl border border-[#232E3D] bg-[#121820] p-5 md:grid-cols-12 md:items-center">
+        <div className="space-y-1.5 md:col-span-8">
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="font-display text-base font-semibold text-[#F1F5F9]">
+              Rust Bellek Motoru (Win32 EmptyWorkingSet)
+            </h2>
+            {launchState === 'running' && typeof gameRamMb === 'number' && (
+              <span className="rounded bg-[#0B0F14] px-2.5 py-0.5 font-mono text-xs font-semibold text-[#10B981] tabular-nums">
+                Anlık RAM: {gameRamMb} MB
               </span>
-            </div>
-          )}
-
-          <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-md bg-[#0B0F14]/70 px-3 py-1 text-[11px] text-[#CBD5E1]">
-            Canlı HUD Önizleme · Oyun içi menü: Right Shift
+            )}
           </div>
+          <p className="text-xs leading-relaxed text-[#94A3B8]">
+            Barium&apos;un kendi arayüzü ve optimizasyon motoru tamamen Rust ile çalışır (ek Java modu yoktur). Minecraft&apos;ın kendisi Java tabanlı olduğu için SerialGC + 512 MB modu Vanilla/hafif oyunları minimumda tutar; 26.x veya 15+ modlu ağır kurulumlarda kararlılık için Ayarlar&apos;dan 768–1024 MB seçilebilir.
+          </p>
+          {trimStatus && (
+            <p className="text-xs font-medium text-[#86EFAC]">{trimStatus}</p>
+          )}
         </div>
 
-        {/* HUD Appearance Controls Bar */}
-        <div className="grid grid-cols-1 gap-5 border-t border-[#232E3D] p-5 md:grid-cols-4">
-          <div>
-            <div className="text-xs text-[#94A3B8]">Köşe Konumu</div>
-            <div className="mt-2 grid grid-cols-2 gap-1.5">
-              {CORNERS.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => setConfig((p) => ({ ...p, hudCorner: c.id }))}
-                  className={`rounded-md border px-2 py-1 text-[11px] font-medium ${
-                    config.hudCorner === c.id
-                      ? 'border-[#10B981] bg-[#10B981]/15 text-[#10B981]'
-                      : 'border-[#232E3D] bg-[#0B0F14] text-[#CBD5E1]'
-                  }`}
-                >
-                  {c.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div>
-            <div className="text-xs text-[#94A3B8]">HUD Vurgu Rengi</div>
-            <div className="mt-2.5 flex flex-wrap gap-2">
-              {HUD_ACCENT_COLORS.map((hex) => (
-                <button
-                  key={hex}
-                  type="button"
-                  onClick={() => setConfig((p) => ({ ...p, accentColor: hex }))}
-                  className={`h-7 w-7 rounded-md transition-transform ${
-                    config.accentColor === hex
-                      ? 'scale-110 ring-2 ring-[#F1F5F9] ring-offset-2 ring-offset-[#121820]'
-                      : 'hover:scale-105'
-                  }`}
-                  style={{ backgroundColor: hex }}
-                  aria-label={`Vurgu rengi ${hex}`}
-                />
-              ))}
-            </div>
-          </div>
-
-          <div>
-            <div className="flex justify-between text-xs text-[#94A3B8]">
-              <span>HUD Ölçeği</span>
-              <span className="font-mono text-[#F1F5F9] tabular-nums">
-                {Math.round(config.hudScale * 100)}%
-              </span>
-            </div>
-            <input
-              type="range"
-              min={0.8}
-              max={1.4}
-              step={0.1}
-              value={config.hudScale}
-              onChange={(e) => setConfig((p) => ({ ...p, hudScale: Number(e.target.value) }))}
-              className="mt-3 w-full accent-[#10B981]"
-            />
-          </div>
-
-          <div>
-            <div className="flex justify-between text-xs text-[#94A3B8]">
-              <span>Arka Plan Opaklığı</span>
-              <span className="font-mono text-[#F1F5F9] tabular-nums">{config.hudOpacity}%</span>
-            </div>
-            <input
-              type="range"
-              min={20}
-              max={95}
-              step={5}
-              value={config.hudOpacity}
-              onChange={(e) => setConfig((p) => ({ ...p, hudOpacity: Number(e.target.value) }))}
-              className="mt-3 w-full accent-[#10B981]"
-            />
-          </div>
+        <div className="flex flex-col items-stretch gap-2 sm:items-end md:col-span-4">
+          <button
+            type="button"
+            disabled={!inTauri || launchState !== 'running'}
+            onClick={onTrimRam}
+            className="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-[#10B981]/50 bg-[#10B981]/15 px-4 py-2.5 text-xs font-semibold text-[#22C55E] transition-colors hover:bg-[#10B981]/25 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Sparkles className="h-4 w-4" />
+            <span>RAM&apos;i Şimdi Temizle</span>
+          </button>
+          <span className="text-[11px] text-[#64748B] sm:text-right">
+            {launchState === 'running'
+              ? 'Oyun çalışıyor — kullanılmayan bellek sayfaları boşaltılır.'
+              : 'Oyun açıkken anlık RAM ölçülür ve temizlenir.'}
+          </span>
         </div>
       </section>
 
-      {/* One-Click Ultra-Low-RAM Mod Bundle */}
+      {/* Presets */}
+      <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        {CLIENT_PRESETS.map((preset) => (
+          <button
+            key={preset.id}
+            type="button"
+            onClick={() => setConfig((prev) => ({ ...prev, ...preset.values }))}
+            className="rounded-xl border border-[#232E3D] bg-[#121820] p-4 text-left transition-colors hover:border-[#10B981]/60"
+          >
+            <div className="font-display text-sm font-semibold text-[#F1F5F9]">{preset.label}</div>
+            <p className="mt-1 text-xs text-[#94A3B8]">{preset.desc}</p>
+          </button>
+        ))}
+      </section>
+
+      {/* One-Click Ultra-Low-RAM Mod Bundle (Optional Modrinth Mods) */}
       <section className="flex flex-col gap-4 rounded-xl border border-[#232E3D] bg-[#121820] p-5 sm:flex-row sm:items-center sm:justify-between">
         <div className="max-w-2xl">
           <h2 className="font-display text-base font-semibold text-[#F1F5F9]">
-            Ultra Düşük RAM Mod Paketi
+            İsteğe Bağlı Düşük RAM Mod Paketi (Modrinth)
           </h2>
           <p className="mt-1 text-xs leading-relaxed text-[#94A3B8]">
-            Aktif profile uyumlu <span className="text-[#CBD5E1]">FerriteCore, Lithium, Sodium, ImmediatelyFast</span> ve{' '}
-            <span className="text-[#CBD5E1]">EntityCulling</span> modlarını kurar. Bellek kullanımını ciddi ölçüde düşürür.
+            Kendi Java modumuz yoktur; istersen aktif profile resmi Modrinth üzerinden{' '}
+            <span className="text-[#CBD5E1]">FerriteCore, Lithium, Sodium, ImmediatelyFast</span> ve{' '}
+            <span className="text-[#CBD5E1]">EntityCulling</span> kurarak oyun içi RAM&apos;i daha da düşürebilirsin.
           </p>
         </div>
         <button
@@ -403,94 +233,50 @@ export function ClientLayerView({
         </div>
       )}
 
-      {/* HUD Modules */}
+      {/* Engine Toggles */}
       <div className="space-y-3">
-        <h2 className="font-display text-lg font-semibold text-[#F1F5F9]">HUD Modülleri</h2>
+        <h2 className="font-display text-lg font-semibold text-[#F1F5F9]">Optimizasyon Ayarları</h2>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <ToggleRow
-            label="Oyun İçi HUD (K)"
-            desc="Tüm Barium Client göstergelerini tek seferde açar veya kapatır."
-            checked={config.hudEnabled}
-            onChange={(v) => setConfig((c) => ({ ...c, hudEnabled: v }))}
+            label="Otomatik RAM Sıkıştırma (Win32)"
+            desc="Oyun açıldıktan 12 sn sonra her 25 saniyede bir kullanılmayan bellek sayfalarını işletim sistemine geri verir."
+            checked={config.autoTrimRam}
+            onChange={(v) => setConfig((c) => ({ ...c, autoTrimRam: v }))}
           />
           <ToggleRow
             label="Ultra Düşük RAM Modu"
-            desc="Parçacıkları, bulutları, mipmap önbelleğini ve mesafeyi bellek dostu ayarlar."
+            desc="Parçacıkları, bulutları, mipmap önbelleğini, menü bulanıklığını ve chunk geçiş efektlerini kapatır."
             checked={config.lowMemoryMode}
             onChange={(v) => setConfig((c) => ({ ...c, lowMemoryMode: v }))}
           />
           <ToggleRow
-            label="FPS Sayacı"
-            desc="Önbellekli, sıfır ek bellek yüküyle anlık kare hızını gösterir."
-            checked={config.fpsHud}
-            onChange={(v) => setConfig((c) => ({ ...c, fpsHud: v }))}
+            label="Açılışta Otomatik Uygula"
+            desc="Her oyun açılışında bu düşük RAM ve hız ayarlarını doğrudan Rust ile options.txt dosyasına yazar."
+            checked={config.autoApplyOnLaunch}
+            onChange={(v) => setConfig((c) => ({ ...c, autoApplyOnLaunch: v }))}
           />
           <ToggleRow
-            label="Koordinatlar"
-            desc="X, Y, Z konumunu ekranda temiz tek satır olarak gösterir."
-            checked={config.coordsHud}
-            onChange={(v) => setConfig((c) => ({ ...c, coordsHud: v }))}
-          />
-          <ToggleRow
-            label="RAM Göstergesi"
-            desc="Oyun içi anlık kullanılan / maksimum JVM belleğini (MB) gösterir."
-            checked={config.memoryHud}
-            onChange={(v) => setConfig((c) => ({ ...c, memoryHud: v }))}
-          />
-          <ToggleRow
-            label="Keystrokes"
-            desc="W, A, S, D ve Space tuş basışlarını oyun içi köşede gösterir."
-            checked={config.keystrokesHud}
-            onChange={(v) => setConfig((c) => ({ ...c, keystrokesHud: v }))}
-          />
-          <ToggleRow
-            label="CPS Sayacı"
-            desc="Sol ve sağ tık/saniye hızını sabit bellekli tamponla ölçer."
-            checked={config.cpsHud}
-            onChange={(v) => setConfig((c) => ({ ...c, cpsHud: v }))}
-          />
-          <ToggleRow
-            label="Zırh ve Biyom Göstergesi"
-            desc="Takılı zırh parçalarını ve bulunduğun biyomu ekranda gösterir."
-            checked={config.armorHud && config.biomeHud}
-            onChange={(v) => setConfig((c) => ({ ...c, armorHud: v, biomeHud: v }))}
-          />
-          <ToggleRow
-            label="Yön / Pusula Göstergesi"
-            desc="Baktığın yönü (K, G, D, B) sıfır ek bellek yüküyle gösterir."
-            checked={config.directionHud}
-            onChange={(v) => setConfig((c) => ({ ...c, directionHud: v }))}
-          />
-          <ToggleRow
-            label="Gece Görüşü (FullBright · G)"
-            desc="Karanlık mağaralarda ek ışık modu olmadan tam parlaklık sağlar."
+            label="Gece Görüşü (FullBright)"
+            desc="options.txt üzerinden gama değerini yükseltir; ek mod olmadan mağaraları aydınlık gösterir."
             checked={config.fullBright}
             onChange={(v) => setConfig((c) => ({ ...c, fullBright: v }))}
           />
           <ToggleRow
-            label="Açılışta Otomatik Uygula"
-            desc="Her oyun açılışında bu düşük RAM ve hız ayarlarını options.txt dosyasına yazar."
-            checked={config.autoApplyOnLaunch}
-            onChange={(v) => setConfig((c) => ({ ...c, autoApplyOnLaunch: v }))}
+            label="Varlık Gölgeleri"
+            desc="Kapalı tutmak kalabalık alanlarda işlemci ve bellek yükünü azaltır."
+            checked={config.entityShadows}
+            onChange={(v) => setConfig((c) => ({ ...c, entityShadows: v }))}
+          />
+          <ToggleRow
+            label="Yumuşak Aydınlatma (AO)"
+            desc="Kapalı tutmak chunk yüklemelerini hızlandırır ve bellek baskısını azaltır."
+            checked={config.smoothLighting}
+            onChange={(v) => setConfig((c) => ({ ...c, smoothLighting: v }))}
           />
         </div>
       </div>
 
-      {/* Presets & Zoom / Perf Sliders */}
-      <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        {CLIENT_PRESETS.map((preset) => (
-          <button
-            key={preset.id}
-            type="button"
-            onClick={() => setConfig((prev) => ({ ...prev, ...preset.values }))}
-            className="rounded-xl border border-[#232E3D] bg-[#121820] p-4 text-left transition-colors hover:border-[#10B981]/60"
-          >
-            <div className="font-display text-sm font-semibold text-[#F1F5F9]">{preset.label}</div>
-            <p className="mt-1 text-xs text-[#94A3B8]">{preset.desc}</p>
-          </button>
-        ))}
-      </section>
-
+      {/* Sliders */}
       <section className="grid grid-cols-1 gap-6 rounded-xl border border-[#232E3D] bg-[#121820] p-6 md:grid-cols-2">
         <div>
           <div className="flex justify-between text-xs text-[#CBD5E1]">
@@ -540,22 +326,6 @@ export function ClientLayerView({
             onChange={(e) =>
               setConfig((c) => ({ ...c, simulationDistance: Number(e.target.value) }))
             }
-            className="mt-2 w-full accent-[#10B981]"
-          />
-        </div>
-
-        <div>
-          <div className="flex justify-between text-xs text-[#CBD5E1]">
-            <span>Zoom FOV (C tuşu)</span>
-            <span className="font-mono tabular-nums">{config.zoomFov}°</span>
-          </div>
-          <input
-            type="range"
-            min={12}
-            max={55}
-            step={1}
-            value={config.zoomFov}
-            onChange={(e) => setConfig((c) => ({ ...c, zoomFov: Number(e.target.value) }))}
             className="mt-2 w-full accent-[#10B981]"
           />
         </div>

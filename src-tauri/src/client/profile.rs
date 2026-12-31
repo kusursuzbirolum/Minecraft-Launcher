@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// Barium Client modu (`barium-client.json`) ve `options.txt` ile 1:1 eşitlenen yapılandırma.
+/// Saf Rust Barium Client yapılandırması (`barium-client.json` + `options.txt`).
+/// Ek Java moduna ihtiyaç duymadan her Minecraft sürümünde (Vanilla, Fabric, Quilt, NeoForge, 26.x) çalışır.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientProfile {
@@ -14,9 +15,9 @@ pub struct ClientProfile {
     // Oyun performansı & options.txt
     #[serde(default)]
     pub entity_shadows: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub smooth_lighting: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub bob_view: bool,
     #[serde(default = "default_fov_effect")]
     pub fov_effect_scale: f32,
@@ -26,7 +27,7 @@ pub struct ClientProfile {
     pub render_distance: u8,
     #[serde(default = "default_sim_dist")]
     pub simulation_distance: u8,
-    #[serde(default = "default_biome_blend")]
+    #[serde(default)]
     pub biome_blend_radius: u8,
     #[serde(default = "default_max_fps")]
     pub max_fps: u32,
@@ -34,9 +35,11 @@ pub struct ClientProfile {
     pub low_memory_mode: bool,
     #[serde(default = "default_true")]
     pub auto_apply_on_launch: bool,
+    #[serde(default = "default_true")]
+    pub auto_trim_ram: bool,
     #[serde(default)]
     pub full_bright: bool,
-    // Barium Client oyun içi HUD modülleri (Right Shift menüsü)
+    // İsteğe bağlı eski HUD alanları (geriye dönük uyumluluk)
     #[serde(default = "default_true")]
     pub hud_enabled: bool,
     #[serde(default = "default_true")]
@@ -75,14 +78,13 @@ pub struct ClientProfile {
     pub hud_corner: String,
 }
 
-fn default_schema() -> u8 { 3 }
+fn default_schema() -> u8 { 4 }
 fn default_true() -> bool { true }
-fn default_fov_effect() -> f32 { 0.4 }
-fn default_screen_effect() -> f32 { 0.5 }
-fn default_render_dist() -> u8 { 8 }
+fn default_fov_effect() -> f32 { 0.0 }
+fn default_screen_effect() -> f32 { 0.2 }
+fn default_render_dist() -> u8 { 6 }
 fn default_sim_dist() -> u8 { 5 }
-fn default_biome_blend() -> u8 { 0 }
-fn default_max_fps() -> u32 { 160 }
+fn default_max_fps() -> u32 { 140 }
 fn default_zoom_fov() -> u8 { 25 }
 fn default_hud_scale() -> f32 { 1.0 }
 fn default_hud_opacity() -> u8 { 72 }
@@ -92,18 +94,19 @@ fn default_corner() -> String { "top-left".to_string() }
 impl Default for ClientProfile {
     fn default() -> Self {
         Self {
-            schema_version: 3,
+            schema_version: 4,
             entity_shadows: false,
-            smooth_lighting: true,
+            smooth_lighting: false,
             bob_view: false,
-            fov_effect_scale: 0.25,
-            screen_effect_scale: 0.4,
-            render_distance: 8,
+            fov_effect_scale: 0.0,
+            screen_effect_scale: 0.2,
+            render_distance: 6,
             simulation_distance: 5,
             biome_blend_radius: 0,
-            max_fps: 160,
+            max_fps: 140,
             low_memory_mode: true,
             auto_apply_on_launch: true,
+            auto_trim_ram: true,
             full_bright: false,
             hud_enabled: true,
             fps_hud: true,
@@ -147,7 +150,7 @@ impl ClientProfile {
         Ok(())
     }
 
-    /// Mevcut tuş atamalarını bozmadan Minecraft options.txt dosyasına düşük RAM ve hız ayarlarını yazar.
+    /// Java modu olmadan, doğrudan Rust ile Minecraft options.txt dosyasına maksimum RAM tasarrufu yazar.
     pub async fn apply_to_options_txt(&self, game_dir: &Path) -> Result<()> {
         tokio::fs::create_dir_all(game_dir).await?;
         let options_path = game_dir.join("options.txt");
@@ -178,7 +181,6 @@ impl ClientProfile {
         }
 
         if self.low_memory_mode {
-            // Bellek kullanımını (GPU + JVM chunk/doku önbelleği) minimuma indir
             map.insert("graphicsMode".into(), "0".into());
             map.insert("particles".into(), "2".into());
             map.insert("renderClouds".into(), "\"false\"".into());
@@ -186,6 +188,9 @@ impl ClientProfile {
             map.insert("entityDistanceScaling".into(), "0.5".into());
             map.insert("prioritizeChunkUpdates".into(), "0".into());
             map.insert("onboardAccessibility".into(), "false".into());
+            map.insert("menuBackgroundBlurriness".into(), "0".into());
+            map.insert("chunkSectionFadeInTime".into(), "0.0".into());
+            map.insert("weatherRadius".into(), "5".into());
         }
 
         let out = map
@@ -200,8 +205,6 @@ impl ClientProfile {
     }
 }
 
-/// Açık kaynak performans mod paketini (FerriteCore, Lithium, Sodium, ImmediatelyFast, EntityCulling)
-/// doğrudan Modrinth v2 API üzerinden profile kurar.
 pub async fn install_performance_bundle(
     modrinth: &ModrinthClient,
     game_dir: &Path,

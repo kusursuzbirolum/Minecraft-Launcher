@@ -461,7 +461,7 @@ export function ProfileEditorModal({
                                   : 'border-[#262F3F] text-[#CBD5E1]'
                               }`}
                             >
-                              {mb / 1024} GB
+                              {mb < 1024 ? `${mb} MB` : `${mb / 1024} GB`}
                             </button>
                           ))}
                         </div>
@@ -474,9 +474,9 @@ export function ProfileEditorModal({
                           </div>
                           <input
                             type="range"
-                            min={1024}
+                            min={512}
                             max={16384}
-                            step={512}
+                            step={128}
                             value={customRamMb}
                             onChange={(e) => {
                               const next = Number(e.target.value);

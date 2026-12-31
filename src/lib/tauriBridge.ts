@@ -9,6 +9,7 @@ import {
   ProfileAsset,
   ProfileContentLock,
   ProfilePayload,
+  RuntimeSnapshot,
   VersionSummary,
 } from '../types/launcher';
 
@@ -100,6 +101,11 @@ export const tauriApi = {
 
   getRunningProfiles: () => invokeTauri<string[]>('get_running_profiles'),
 
+  getLaunchSnapshot: () => invokeTauri<RuntimeSnapshot>('get_launch_snapshot'),
+
+  trimGameRam: (profileId?: string) =>
+    invokeTauri<[number, number] | null>('trim_game_ram', { profileId: profileId ?? null }),
+
   openDataFolder: () => invokeTauri<void>('open_data_folder'),
 
   listAccounts: () => invokeTauri<AccountMeta[]>('list_accounts'),
@@ -180,6 +186,7 @@ export const tauriApi = {
     accountId: string;
     jvm: JvmConfig;
     verifyFiles?: boolean;
+    autoTrimRam?: boolean;
   }) =>
     invokeTauri<void>('launch_instance', {
       req: {
@@ -196,6 +203,7 @@ export const tauriApi = {
         discordRpcEnabled: req.jvm.discordRpcEnabled,
         discordAppId: req.jvm.discordAppId || null,
         verifyFiles: Boolean(req.verifyFiles),
+        autoTrimRam: req.autoTrimRam ?? true,
       },
     }),
 

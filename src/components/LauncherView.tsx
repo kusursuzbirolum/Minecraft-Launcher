@@ -9,6 +9,7 @@ import {
   Pencil,
   Play,
   Plus,
+  Sparkles,
   Square,
 } from 'lucide-react';
 import { HERO_BANNER_IMAGE, LOADER_LABELS } from '../data/launcherData';
@@ -30,6 +31,8 @@ interface LauncherViewProps {
   launchProgress: number;
   launchStageLabel: string;
   launchError?: string | null;
+  gameRamMb?: number | null;
+  trimStatus?: string | null;
   logs: LaunchLogEntry[];
   onSelectProfile: (profileId: string) => void;
   onSelectAccount: (accountId: string) => void;
@@ -41,6 +44,7 @@ interface LauncherViewProps {
   onOpenFolder: (profileId: string) => void;
   onLaunch: (verifyFiles?: boolean) => void;
   onStop: () => void;
+  onTrimRam?: () => void;
   onClearLogs: () => void;
   onDismissError?: () => void;
 }
@@ -55,6 +59,8 @@ export function LauncherView({
   launchProgress,
   launchStageLabel,
   launchError,
+  gameRamMb,
+  trimStatus,
   logs,
   onSelectProfile,
   onSelectAccount,
@@ -66,6 +72,7 @@ export function LauncherView({
   onOpenFolder,
   onLaunch,
   onStop,
+  onTrimRam,
   onClearLogs,
   onDismissError,
 }: LauncherViewProps) {
@@ -314,15 +321,37 @@ export function LauncherView({
 
         {launchState !== 'idle' && (
           <div className="border-t border-[#232E3D] bg-[#0B0F14] px-6 py-3.5">
-            <div className="flex items-center justify-between text-xs text-[#CBD5E1]">
-              <span>
-                {launchState === 'running'
-                  ? 'Minecraft çalışıyor'
-                  : launchStageLabel || 'Hazırlanıyor...'}
-              </span>
-              <span className="font-mono tabular-nums">
-                {launchState === 'running' ? '100%' : `${launchProgress}%`}
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#CBD5E1]">
+              <div className="flex flex-wrap items-center gap-3">
+                <span>
+                  {launchState === 'running'
+                    ? 'Minecraft çalışıyor'
+                    : launchStageLabel || 'Hazırlanıyor...'}
+                </span>
+                {launchState === 'running' && typeof gameRamMb === 'number' && (
+                  <span className="rounded bg-[#141922] px-2 py-0.5 font-mono text-[11px] font-medium text-[#10B981] tabular-nums">
+                    RAM: {gameRamMb} MB
+                  </span>
+                )}
+                {trimStatus && (
+                  <span className="text-[11px] text-[#86EFAC]">{trimStatus}</span>
+                )}
+              </div>
+              <div className="flex items-center gap-3">
+                {launchState === 'running' && onTrimRam && (
+                  <button
+                    type="button"
+                    onClick={onTrimRam}
+                    className="inline-flex items-center gap-1 rounded border border-[#10B981]/40 bg-[#10B981]/10 px-2.5 py-0.5 text-[11px] font-medium text-[#10B981] transition-colors hover:bg-[#10B981]/20"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    <span>RAM Temizle</span>
+                  </button>
+                )}
+                <span className="font-mono tabular-nums">
+                  {launchState === 'running' ? '100%' : `${launchProgress}%`}
+                </span>
+              </div>
             </div>
             <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#18202B]">
               <div

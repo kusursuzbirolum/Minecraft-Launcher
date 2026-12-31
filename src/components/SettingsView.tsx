@@ -400,6 +400,7 @@ export function SettingsView({
                     onUpdateJvm({
                       maxRamMb: mb,
                       minRamMb: Math.min(jvmConfig.minRamMb, mb),
+                      ...(mb <= 768 ? { gcPreset: 'ultra500' as GcPreset } : {}),
                     })
                   }
                   className={`rounded-md border px-3 py-1.5 font-mono text-xs tabular-nums transition-colors ${
@@ -408,7 +409,7 @@ export function SettingsView({
                       : 'border-[#262F3F] bg-[#0D1117] text-[#CBD5E1] hover:border-[#334155]'
                   }`}
                 >
-                  {mb / 1024} GB
+                  {mb < 1024 ? `${mb} MB` : `${mb / 1024} GB`}
                 </button>
               ))}
             </div>
@@ -423,9 +424,9 @@ export function SettingsView({
                 </div>
                 <input
                   type="range"
-                  min={1024}
+                  min={512}
                   max={16384}
-                  step={512}
+                  step={128}
                   value={jvmConfig.maxRamMb}
                   onChange={(e) => {
                     const maxVal = Number(e.target.value);
@@ -447,10 +448,10 @@ export function SettingsView({
                 </div>
                 <input
                   type="range"
-                  min={512}
+                  min={128}
                   max={jvmConfig.maxRamMb}
-                  step={256}
-                  value={jvmConfig.minRamMb}
+                  step={64}
+                  value={Math.min(jvmConfig.minRamMb, jvmConfig.maxRamMb)}
                   onChange={(e) => onUpdateJvm({ minRamMb: Number(e.target.value) })}
                   className="mt-2 w-full accent-[#16A34A]"
                 />
@@ -609,17 +610,26 @@ export function SettingsView({
             </div>
 
             {jvmConfig.discordRpcEnabled && (
-              <div className="border-t border-[#232E3D] pt-4">
+              <div className="space-y-2 border-t border-[#232E3D] pt-4">
                 <label className="block text-xs font-medium text-[#CBD5E1]">
-                  Özel Discord Application ID (İsteğe bağlı)
+                  Discord Application ID (Barium adı ve ikonu için gerekli)
                 </label>
                 <input
                   type="text"
                   value={jvmConfig.discordAppId}
-                  onChange={(e) => onUpdateJvm({ discordAppId: e.target.value })}
-                  placeholder="Boş bırakılırsa varsayılan Barium kimliği kullanılır"
-                  className="mt-1.5 w-full rounded-lg border border-[#232E3D] bg-[#0B0F14] px-3.5 py-2 font-mono text-xs text-[#F1F5F9] placeholder-[#64748B] focus:border-[#10B981] focus:outline-none"
+                  onChange={(e) => {
+                    const val = e.target.value.trim();
+                    onUpdateJvm({ discordAppId: val });
+                    if (inTauri) {
+                      void tauriApi.setDiscordRpc(jvmConfig.discordRpcEnabled, val);
+                    }
+                  }}
+                  placeholder="Ör. 1345678901234567890"
+                  className="w-full rounded-lg border border-[#232E3D] bg-[#0B0F14] px-3.5 py-2 font-mono text-xs text-[#F1F5F9] placeholder-[#64748B] focus:border-[#10B981] focus:outline-none"
                 />
+                <p className="text-[11px] leading-relaxed text-[#94A3B8]">
+                  Yanlış &quot;Music&quot; adı görünmemesi için varsayılan sahte kimlik kaldırıldı. Discord&apos;da <strong className="text-[#CBD5E1]">Barium Launcher</strong> ve kendi logosu görünsün istiyorsan <span className="font-mono text-[#CBD5E1]">discord.com/developers/applications</span> adresinden bir uygulama oluşturup adını <span className="text-[#CBD5E1]">Barium Launcher</span> yap, ikonunu <span className="font-mono text-[#CBD5E1]">barium_logo</span> adıyla yükle ve Application ID&apos;yi yukarı yapıştır.
+                </p>
               </div>
             )}
           </section>

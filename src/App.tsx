@@ -77,6 +77,8 @@ export default function App() {
   const [launchProgress, setLaunchProgress] = useState(0);
   const [launchStageLabel, setLaunchStageLabel] = useState('');
   const [launchError, setLaunchError] = useState<string | null>(null);
+  const [gameRamMb, setGameRamMb] = useState<number | null>(null);
+  const [trimStatus, setTrimStatus] = useState<string | null>(null);
   const [modsInitialTab, setModsInitialTab] = useState<'discover' | 'installed'>('discover');
   const [modsInitialSection, setModsInitialSection] = useState<AssetSection>('mod');
   const [logs, setLogs] = useState<LaunchLogEntry[]>([]);
@@ -224,6 +226,54 @@ export default function App() {
     };
   }, [inTauri, reloadProfiles, appendLog]);
 
+  // Fallback polling so progress, running state, Stop/Play sync and live RAM never freeze even if a Tauri event is dropped
+  useEffect(() => {
+    if (!inTauri || launchState === 'idle') {
+      setGameRamMb(null);
+      return;
+    }
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const snap = await tauriApi.getLaunchSnapshot();
+        if (cancelled) return;
+        if (snap.state === 'running') {
+          setLaunchState('running');
+          setLaunchProgress(100);
+          setLaunchStageLabel('Minecraft çalışıyor');
+          setGameRamMb(snap.gameRamMb ?? null);
+          setLaunchError(null);
+        } else if (snap.state === 'preparing') {
+          setLaunchState('preparing');
+          if (snap.progress > 0) setLaunchProgress(snap.progress);
+          if (snap.stageLabel) setLaunchStageLabel(snap.stageLabel);
+          setGameRamMb(null);
+        } else if (snap.state === 'failed') {
+          setLaunchState('idle');
+          setLaunchProgress(0);
+          setLaunchStageLabel('');
+          setGameRamMb(null);
+          if (snap.error) setLaunchError(snap.error);
+        } else {
+          setLaunchState('idle');
+          setLaunchProgress(0);
+          setLaunchStageLabel('');
+          setGameRamMb(null);
+        }
+      } catch {
+        // Ignore transient polling error
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => {
+      void poll();
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [inTauri, launchState]);
+
   const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? profiles[0];
   const activeAccount = accounts.find((a) => a.id === activeAccountId) ?? accounts[0];
 
@@ -345,12 +395,37 @@ export default function App() {
         setLaunchState('idle');
         setLaunchProgress(0);
         setLaunchStageLabel('');
+        setGameRamMb(null);
+        setTrimStatus(null);
       })
       .catch((err) => {
         appendLog('error', `Durdurma hatası: ${String(err)}`);
         setLaunchState('idle');
         setLaunchProgress(0);
         setLaunchStageLabel('');
+        setGameRamMb(null);
+      });
+  };
+
+  const handleTrimRam = () => {
+    if (!inTauri || launchState !== 'running') return;
+    setTrimStatus('Sıkıştırılıyor...');
+    void tauriApi
+      .trimGameRam(activeProfile?.id)
+      .then((res) => {
+        if (res) {
+          const [before, after] = res;
+          setGameRamMb(after);
+          setTrimStatus(`${before} MB → ${after} MB`);
+          appendLog('info', `RAM temizlendi: ${before} MB → ${after} MB`);
+        } else {
+          setTrimStatus('Bu işletim sisteminde RAM sıkıştırma desteklenmiyor.');
+        }
+        window.setTimeout(() => setTrimStatus(null), 4500);
+      })
+      .catch((err) => {
+        setTrimStatus(null);
+        appendLog('warn', `RAM temizleme hatası: ${String(err)}`);
       });
   };
 
@@ -419,6 +494,8 @@ export default function App() {
               launchProgress={launchProgress}
               launchStageLabel={launchStageLabel}
               launchError={launchError}
+              gameRamMb={gameRamMb}
+              trimStatus={trimStatus}
               logs={logs}
               onSelectProfile={setActiveProfileId}
               onSelectAccount={setActiveAccountId}
@@ -434,6 +511,7 @@ export default function App() {
               onOpenFolder={handleOpenFolder}
               onLaunch={(verify) => handleLaunchProfile(undefined, verify)}
               onStop={handleStop}
+              onTrimRam={handleTrimRam}
               onClearLogs={() => setLogs([])}
               onDismissError={() => setLaunchError(null)}
             />
@@ -478,6 +556,10 @@ export default function App() {
             <ClientLayerView
               inTauri={inTauri}
               activeProfile={activeProfile}
+              launchState={launchState}
+              gameRamMb={gameRamMb}
+              trimStatus={trimStatus}
+              onTrimRam={handleTrimRam}
               onProfilesUpdated={() => void reloadProfiles()}
             />
           )}
