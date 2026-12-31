@@ -25,7 +25,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "src-tauri -> target"
+          workspaces: ". -> target"
 
       - name: Ön yüz bağımlılıkları
         run: npm install --legacy-peer-deps
@@ -36,6 +36,6 @@ jobs:
       - name: Setup .exe artifact yükle
         uses: actions/upload-artifact@v4
         with:
-          name: Kuzgun-Launcher-Windows-Setup
+          name: Barium-Launcher-Windows-Setup
           path: target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
           if-no-files-found: error

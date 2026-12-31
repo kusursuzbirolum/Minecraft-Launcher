@@ -27,9 +27,15 @@ pub struct AccountMeta {
     pub domain: String,
     pub last_used: String,
     pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default = "default_true")]
+    pub has_session: bool,
 }
 
-/// Yalnızca işletim sistemi kasasında (Windows Credential Manager / Keychain) saklanan sırlar.
+fn default_true() -> bool {
+    true
+}
+
+/// Yalnızca işletim sistemi kasasında (Windows Credential Manager / Keychain / Secret Service) saklanan sırlar.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccountSecret {
     pub access_token: String,
@@ -37,25 +43,35 @@ pub struct AccountSecret {
 }
 
 pub fn save_secret(account_id: &str, secret: &AccountSecret) -> Result<()> {
-    let entry = keyring::Entry::new("kuzgun-launcher", account_id)
-        .map_err(|e| LauncherError::Keyring(e.to_string()))?;
+    let entry = keyring::Entry::new("barium-launcher", account_id)
+        .map_err(|e| LauncherError::Keyring(format!("Kasa başlatılamadı: {e}")))?;
     let json = serde_json::to_string(secret)?;
     entry
         .set_password(&json)
-        .map_err(|e| LauncherError::Keyring(e.to_string()))
+        .map_err(|e| LauncherError::Keyring(format!("Oturum kaydedilemedi: {e}")))
+}
+
+pub fn has_secret(account_id: &str) -> bool {
+    let Ok(entry) = keyring::Entry::new("barium-launcher", account_id) else {
+        return false;
+    };
+    entry.get_password().is_ok()
 }
 
 pub fn load_secret(account_id: &str) -> Result<AccountSecret> {
-    let entry = keyring::Entry::new("kuzgun-launcher", account_id)
-        .map_err(|e| LauncherError::Keyring(e.to_string()))?;
-    let raw = entry
-        .get_password()
-        .map_err(|e| LauncherError::Keyring(e.to_string()))?;
+    let entry = keyring::Entry::new("barium-launcher", account_id)
+        .map_err(|e| LauncherError::Keyring(format!("Kasa açılamadı: {e}")))?;
+    let raw = entry.get_password().map_err(|e| match e {
+        keyring::Error::NoEntry => LauncherError::Auth(
+            "Bu hesabın kayıtlı oturumu bulunamadı. Ayarlar → Hesaplar bölümünden tekrar giriş yapın.".into(),
+        ),
+        other => LauncherError::Keyring(format!("Oturum okunamadı: {other}")),
+    })?;
     Ok(serde_json::from_str(&raw)?)
 }
 
 pub fn delete_secret(account_id: &str) -> Result<()> {
-    let entry = keyring::Entry::new("kuzgun-launcher", account_id)
+    let entry = keyring::Entry::new("barium-launcher", account_id)
         .map_err(|e| LauncherError::Keyring(e.to_string()))?;
     let _ = entry.delete_credential();
     Ok(())
@@ -76,7 +92,14 @@ pub async fn load_accounts(path: &Path) -> Result<Vec<AccountMeta>> {
         return Ok(Vec::new());
     }
     let raw = tokio::fs::read(path).await?;
-    Ok(serde_json::from_slice(&raw)?)
+    let mut accounts: Vec<AccountMeta> = serde_json::from_slice(&raw)?;
+    for acc in &mut accounts {
+        acc.has_session = match acc.provider {
+            AuthProvider::Offline => true,
+            AuthProvider::Microsoft | AuthProvider::ElyBy => has_secret(&acc.id),
+        };
+    }
+    Ok(accounts)
 }
 
 pub async fn save_accounts(path: &Path, accounts: &[AccountMeta]) -> Result<()> {

@@ -46,8 +46,8 @@ export function buildJvmPreview(
   const args: string[] = [
     `"runtimes/java-${javaMajor}/bin/javaw.exe"`,
     `-Djava.library.path="${profile.gameDir}/natives"`,
-    `-Dminecraft.launcher.brand=kuzgun-launcher`,
-    `-Dminecraft.launcher.version=0.5.0`,
+    `-Dminecraft.launcher.brand=barium-launcher`,
+    `-Dminecraft.launcher.version=1.0.0`,
     `-Xms${effectiveMin}M`,
     `-Xmx${jvm.maxRamMb}M`,
   ];

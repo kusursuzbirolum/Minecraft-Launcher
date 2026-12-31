@@ -1,3 +1,4 @@
+pub mod discord;
 pub mod downloader;
 pub mod java;
 pub mod jvm;

@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "bariumclient",
+  "version": "${version}",
+  "name": "Barium Client",
+  "description": "Ultra düşük RAM tüketimli oyun içi HUD, özel Right Shift menüsü ve yumuşak zoom modu.",
+  "authors": ["Barium Launcher"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "org.barium.client.BariumClientMod"
+    ]
+  },
+  "mixins": [
+    "bariumclient.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "fabric-api": "*",
+    "minecraft": ">=1.21"
+  }
+}

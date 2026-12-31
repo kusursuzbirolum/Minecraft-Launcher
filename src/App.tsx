@@ -3,8 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
-import { Download, Menu } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { Menu, Plus } from 'lucide-react';
 import { DEFAULT_JVM_CONFIG } from './data/launcherData';
 import { isTauriRuntime, listenTauriEvent, tauriApi } from './lib/tauriBridge';
 import {
@@ -13,18 +13,19 @@ import {
   JvmConfig,
   LaunchLogEntry,
   LauncherProfile,
-  ModLoader,
+  ProfilePayload,
   VersionSummary,
 } from './types/launcher';
 import { Sidebar } from './components/Sidebar';
 import { LauncherView } from './components/LauncherView';
-import { ContentStoreView } from './components/ContentStoreView';
+import { ProfilesView } from './components/ProfilesView';
+import { ModsView } from './components/ModsView';
 import { ClientLayerView } from './components/ClientLayerView';
 import { SettingsView } from './components/SettingsView';
-import { ArchitectureView } from './components/ArchitectureView';
-import { downloadRustWorkspaceZip } from './utils/zipExporter';
+import { ProfileEditorModal } from './components/ProfileEditorModal';
 
-const JVM_STORAGE_KEY = 'kuzgun-jvm-prefs-v2';
+const JVM_STORAGE_KEY = 'barium-jvm-prefs-v1';
+const ACTIVE_PROFILE_KEY = 'barium-active-profile-v1';
 
 function loadJvmPrefs(): JvmConfig {
   try {
@@ -39,11 +40,11 @@ function loadJvmPrefs(): JvmConfig {
 }
 
 const ROUTE_TITLES: Record<AppRoute, string> = {
-  launcher: 'Başlatıcı',
-  store: 'İçerik Mağazası',
-  client: 'Client Katmanı',
-  settings: 'RAM ve Hesaplar',
-  architecture: 'Kaynak ve .exe',
+  launcher: 'Ana Sayfa',
+  profiles: 'Profiller',
+  mods: 'Modlar',
+  client: 'Barium Client',
+  settings: 'Ayarlar',
 };
 
 function nowStamp(): string {
@@ -56,20 +57,30 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [profiles, setProfiles] = useState<LauncherProfile[]>([]);
-  const [activeProfileId, setActiveProfileId] = useState<string>('');
+  const [activeProfileId, setActiveProfileId] = useState<string>(() => {
+    try {
+      return localStorage.getItem(ACTIVE_PROFILE_KEY) ?? '';
+    } catch {
+      return '';
+    }
+  });
   const [accounts, setAccounts] = useState<AccountMeta[]>([]);
   const [activeAccountId, setActiveAccountId] = useState<string>('');
   const [versions, setVersions] = useState<VersionSummary[]>([]);
   const [jvmConfig, setJvmConfig] = useState<JvmConfig>(loadJvmPrefs);
+
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editorMode, setEditorMode] = useState<'create' | 'edit'>('create');
+  const [editingProfile, setEditingProfile] = useState<LauncherProfile | undefined>(undefined);
 
   const [launchState, setLaunchState] = useState<'idle' | 'preparing' | 'running'>('idle');
   const [launchProgress, setLaunchProgress] = useState(0);
   const [launchStageLabel, setLaunchStageLabel] = useState('');
   const [logs, setLogs] = useState<LaunchLogEntry[]>([]);
 
-  const appendLog = (level: LaunchLogEntry['level'], message: string) => {
+  const appendLog = useCallback((level: LaunchLogEntry['level'], message: string) => {
     setLogs((prev) => [
-      ...prev.slice(-250),
+      ...prev.slice(-150),
       {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         timestamp: nowStamp(),
@@ -77,7 +88,7 @@ export default function App() {
         message,
       },
     ]);
-  };
+  }, []);
 
   useEffect(() => {
     try {
@@ -87,17 +98,37 @@ export default function App() {
     }
   }, [jvmConfig]);
 
-  // Initial load from real Rust backend when running inside Tauri (.exe)
+  useEffect(() => {
+    try {
+      if (activeProfileId) localStorage.setItem(ACTIVE_PROFILE_KEY, activeProfileId);
+    } catch {
+      // Ignore quota error
+    }
+  }, [activeProfileId]);
+
+  const reloadProfiles = useCallback(async () => {
+    if (!inTauri) return;
+    try {
+      const list = await tauriApi.listProfiles();
+      setProfiles(list);
+      setActiveProfileId((prev) => {
+        if (prev && list.some((p) => p.id === prev)) return prev;
+        return list[0]?.id ?? '';
+      });
+    } catch (err) {
+      appendLog('error', `Profiller yüklenemedi: ${String(err)}`);
+    }
+  }, [inTauri, appendLog]);
+
+  // Initial load from Tauri backend
   useEffect(() => {
     if (!inTauri) return;
 
+    void reloadProfiles();
+
     void tauriApi
-      .listProfiles()
-      .then((list) => {
-        setProfiles(list);
-        if (list.length > 0) setActiveProfileId(list[0].id);
-      })
-      .catch((err) => appendLog('error', `Profiller yüklenemedi: ${String(err)}`));
+      .setDiscordRpc(jvmConfig.discordRpcEnabled, jvmConfig.discordAppId)
+      .catch(() => {});
 
     void tauriApi
       .listAccounts()
@@ -133,7 +164,7 @@ export default function App() {
         setLaunchStageLabel('');
         appendLog(
           'info',
-          `Oyun süreci sonlandı${typeof p.exitCode === 'number' ? ` (çıkış kodu: ${p.exitCode})` : ''}.`,
+          `Oyun kapandı${typeof p.exitCode === 'number' ? ` (kod: ${p.exitCode})` : ''}.`,
         );
       }
     }).then((fn) => unlistenFns.push(fn));
@@ -143,7 +174,7 @@ export default function App() {
         fn();
       }
     };
-  }, [inTauri]);
+  }, [inTauri, reloadProfiles, appendLog]);
 
   const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? profiles[0];
   const activeAccount = accounts.find((a) => a.id === activeAccountId) ?? accounts[0];
@@ -152,30 +183,44 @@ export default function App() {
     if (!inTauri) return;
     void tauriApi
       .fetchVersions(includeSnapshots)
-      .then((list) => {
-        setVersions(list);
-        appendLog('info', `Manifest güncellendi (${list.length} sürüm).`);
-      })
-      .catch((err) => appendLog('error', `Manifest hatası: ${String(err)}`));
+      .then((list) => setVersions(list))
+      .catch((err) => appendLog('error', `Sürüm listesi hatası: ${String(err)}`));
   };
 
-  const handleCreateProfile = async (payload: {
-    name: string;
-    mcVersion: string;
-    loader: ModLoader;
-    loaderVersion: string;
-    description: string;
-  }) => {
+  const openCreateModal = () => {
+    setEditorMode('create');
+    setEditingProfile(undefined);
+    setEditorOpen(true);
+  };
+
+  const openEditModal = (profile: LauncherProfile) => {
+    setEditorMode('edit');
+    setEditingProfile(profile);
+    setEditorOpen(true);
+  };
+
+  const handleSaveProfile = async (payload: ProfilePayload, profileId?: string) => {
     if (!inTauri) {
-      appendLog('warn', 'Profil kaydı yalnızca derlenmiş .exe uygulamasında diskte oluşturulur.');
-      return;
+      throw new Error('Profil kaydı masaüstü uygulamasında yapılır.');
     }
-    try {
+    if (profileId) {
+      const next = await tauriApi.updateProfile(profileId, payload);
+      setProfiles(next);
+    } else {
       const next = await tauriApi.createProfile(payload);
       setProfiles(next);
       if (next.length > 0) setActiveProfileId(next[0].id);
+    }
+  };
+
+  const handleDuplicateProfile = async (profileId: string) => {
+    if (!inTauri) return;
+    try {
+      const next = await tauriApi.duplicateProfile(profileId);
+      setProfiles(next);
+      if (next.length > 0) setActiveProfileId(next[0].id);
     } catch (err) {
-      appendLog('error', `Profil oluşturulamadı: ${String(err)}`);
+      appendLog('error', `Profil kopyalanamadı: ${String(err)}`);
     }
   };
 
@@ -192,16 +237,40 @@ export default function App() {
     }
   };
 
-  const handleLaunch = () => {
-    if (!inTauri || !activeProfile || !activeAccount) return;
+  const handleOpenFolder = (profileId: string, subfolder?: string) => {
+    if (!inTauri) return;
+    void tauriApi.openProfileFolder(profileId, subfolder).catch((err) => {
+      appendLog('error', `Klasör açılamadı: ${String(err)}`);
+    });
+  };
+
+  const handleLaunchProfile = (targetProfileId?: string) => {
+    const profileToRun =
+      profiles.find((p) => p.id === (targetProfileId ?? activeProfile?.id)) ?? activeProfile;
+    if (!inTauri || !profileToRun || !activeAccount) return;
+
+    if (!activeAccount.hasSession) {
+      setActiveRoute('settings');
+      appendLog(
+        'warn',
+        'Seçili hesabın kayıtlı oturumu bulunamadı. Lütfen Ayarlar → Hesaplar bölümünden tekrar giriş yapın.',
+      );
+      return;
+    }
+
+    setActiveProfileId(profileToRun.id);
+    setActiveRoute('launcher');
     setLaunchState('preparing');
     setLaunchProgress(2);
     setLaunchStageLabel('Hazırlanıyor...');
     void tauriApi
       .launchInstance({
-        profileId: activeProfile.id,
+        profileId: profileToRun.id,
         accountId: activeAccount.id,
         jvm: jvmConfig,
+      })
+      .then(() => {
+        void reloadProfiles();
       })
       .catch((err) => {
         setLaunchState('idle');
@@ -235,13 +304,14 @@ export default function App() {
         onSelectRoute={setActiveRoute}
         activeAccount={activeAccount}
         activeProfile={activeProfile}
+        profileCount={profiles.length}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-20 flex h-16 items-center justify-between gap-6 border-b border-[#262F3F] bg-[#0D1117]/95 px-6 backdrop-blur-sm lg:px-10">
-          <div className="flex items-center gap-3 min-w-0">
+          <div className="flex min-w-0 items-center gap-3">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
@@ -250,14 +320,14 @@ export default function App() {
             >
               <Menu className="h-5 w-5" />
             </button>
-            <div className="flex items-center gap-2 text-sm min-w-0">
-              <span className="hidden text-[#64748B] sm:inline whitespace-nowrap">
-                Kuzgun Launcher
+            <div className="flex min-w-0 items-center gap-2 text-sm">
+              <span className="hidden whitespace-nowrap text-[#64748B] sm:inline">
+                Barium Launcher
               </span>
               <span className="hidden text-[#475569] sm:inline" aria-hidden="true">
                 /
               </span>
-              <span className="truncate font-medium text-[#F1F5F9] whitespace-nowrap">
+              <span className="truncate whitespace-nowrap font-medium text-[#F1F5F9]">
                 {ROUTE_TITLES[activeRoute]}
               </span>
             </div>
@@ -265,53 +335,77 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => {
-              void downloadRustWorkspaceZip();
-            }}
-            className="inline-flex items-center gap-2 rounded-lg border border-[#262F3F] bg-[#141922] px-4 py-2 text-xs font-medium text-[#F1F5F9] hover:border-[#334155] hover:bg-[#1A212D] whitespace-nowrap shrink-0"
+            onClick={openCreateModal}
+            className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-[#262F3F] bg-[#141922] px-4 py-2 text-xs font-medium text-[#F1F5F9] transition-colors hover:border-[#334155] hover:bg-[#1A212D]"
           >
-            <Download className="h-3.5 w-3.5 text-[#22C55E]" />
-            <span>Windows ZIP İndir</span>
+            <Plus className="h-3.5 w-3.5 text-[#22C55E]" />
+            <span>Yeni Profil</span>
           </button>
         </header>
 
-        {!inTauri && (
-          <div className="border-b border-[#262F3F] bg-[#141922] px-6 py-2.5 text-xs text-[#CBD5E1] lg:px-10">
-            Bu tarayıcı görünümünde sahte veri ve başlatma simülasyonu kaldırılmıştır. Gerçek indirme, giriş ve oyun başlatma için <span className="font-mono text-[#22C55E]">Windows ZIP İndir</span> ile paketi alıp <span className="font-mono text-[#F1F5F9]">build-exe.bat</span> veya GitHub Actions ile <span className="font-mono text-[#F1F5F9]">.exe</span> üretin.
-          </div>
-        )}
-
-        <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8 lg:px-10 lg:py-10">
+        <main className="mx-auto w-full max-w-6xl flex-1 px-6 py-8 lg:px-10 lg:py-9">
           {activeRoute === 'launcher' && (
             <LauncherView
-              inTauri={inTauri}
               profiles={profiles}
+              accounts={accounts}
               activeProfile={activeProfile}
               activeAccount={activeAccount}
-              versions={versions}
               jvmConfig={jvmConfig}
               launchState={launchState}
               launchProgress={launchProgress}
               launchStageLabel={launchStageLabel}
               logs={logs}
-              onRefreshVersions={handleRefreshVersions}
               onSelectProfile={setActiveProfileId}
-              onCreateProfile={handleCreateProfile}
-              onDeleteProfile={handleDeleteProfile}
-              onLaunch={handleLaunch}
+              onSelectAccount={setActiveAccountId}
+              onOpenCreateProfile={openCreateModal}
+              onOpenEditProfile={openEditModal}
+              onOpenProfilesPage={() => setActiveRoute('profiles')}
+              onOpenMods={() => setActiveRoute('mods')}
+              onOpenSettings={() => setActiveRoute('settings')}
+              onOpenFolder={handleOpenFolder}
+              onLaunch={() => handleLaunchProfile()}
               onStop={handleStop}
               onClearLogs={() => setLogs([])}
-              onOpenStore={() => setActiveRoute('store')}
-              onOpenSettings={() => setActiveRoute('settings')}
             />
           )}
 
-          {activeRoute === 'store' && (
-            <ContentStoreView inTauri={inTauri} activeProfile={activeProfile} />
+          {activeRoute === 'profiles' && (
+            <ProfilesView
+              profiles={profiles}
+              activeProfileId={activeProfile?.id ?? ''}
+              canLaunch={Boolean(activeAccount && activeAccount.hasSession)}
+              onSelectProfile={setActiveProfileId}
+              onPlayProfile={(id) => handleLaunchProfile(id)}
+              onOpenCreate={openCreateModal}
+              onOpenEdit={openEditModal}
+              onOpenMods={(id) => {
+                setActiveProfileId(id);
+                setActiveRoute('mods');
+              }}
+              onOpenFolder={(id) => handleOpenFolder(id)}
+              onDuplicate={handleDuplicateProfile}
+              onDelete={handleDeleteProfile}
+            />
+          )}
+
+          {activeRoute === 'mods' && (
+            <ModsView
+              inTauri={inTauri}
+              profiles={profiles}
+              activeProfile={activeProfile}
+              onSelectProfile={setActiveProfileId}
+              onOpenCreateProfile={openCreateModal}
+              onOpenFolder={handleOpenFolder}
+              onProfilesUpdated={() => void reloadProfiles()}
+            />
           )}
 
           {activeRoute === 'client' && (
-            <ClientLayerView inTauri={inTauri} activeProfile={activeProfile} />
+            <ClientLayerView
+              inTauri={inTauri}
+              activeProfile={activeProfile}
+              onProfilesUpdated={() => void reloadProfiles()}
+            />
           )}
 
           {activeRoute === 'settings' && (
@@ -326,10 +420,19 @@ export default function App() {
               onUpdateJvm={(patch) => setJvmConfig((prev) => ({ ...prev, ...patch }))}
             />
           )}
-
-          {activeRoute === 'architecture' && <ArchitectureView />}
         </main>
       </div>
+
+      <ProfileEditorModal
+        open={editorOpen}
+        inTauri={inTauri}
+        mode={editorMode}
+        initialProfile={editingProfile}
+        versions={versions}
+        onRefreshVersions={handleRefreshVersions}
+        onClose={() => setEditorOpen(false)}
+        onSave={handleSaveProfile}
+      />
     </div>
   );
 }

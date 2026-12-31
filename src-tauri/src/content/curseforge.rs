@@ -3,7 +3,7 @@ use crate::error::{LauncherError, Result};
 use reqwest::Client;
 
 /// CurseForge API anahtarı güvenlik nedeniyle masaüstü .exe içine gömülmez.
-/// İstenirse KUZGUN_CF_PROXY_URL ortam değişkeniyle kendi ince proxy servisinize bağlanır.
+/// İstenirse BARIUM_CF_PROXY_URL ortam değişkeniyle kendi ince proxy servisinize bağlanır.
 pub struct CurseForgeProxyClient {
     http: Client,
     proxy_base: Option<String>,
@@ -11,7 +11,7 @@ pub struct CurseForgeProxyClient {
 
 impl CurseForgeProxyClient {
     pub fn from_env(http: Client) -> Self {
-        let proxy_base = std::env::var("KUZGUN_CF_PROXY_URL")
+        let proxy_base = std::env::var("BARIUM_CF_PROXY_URL")
             .ok()
             .filter(|s| !s.trim().is_empty());
         Self { http, proxy_base }
@@ -25,7 +25,7 @@ impl CurseForgeProxyClient {
     ) -> Result<Vec<ContentSearchHit>> {
         let Some(base) = &self.proxy_base else {
             return Err(LauncherError::Process(
-                "CurseForge proxy URL tanımlı değil (KUZGUN_CF_PROXY_URL).".into(),
+                "CurseForge proxy URL tanımlı değil (BARIUM_CF_PROXY_URL).".into(),
             ));
         };
 

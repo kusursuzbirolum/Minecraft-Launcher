@@ -1,3 +1,4 @@
+use crate::core::discord::DiscordRpc;
 use crate::error::{LauncherError, Result};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,12 +18,12 @@ impl ProcessManager {
     pub async fn spawn_game(
         &self,
         app: AppHandle,
+        discord: DiscordRpc,
         profile_id: String,
         java_bin: PathBuf,
         game_dir: PathBuf,
         args: Vec<String>,
     ) -> Result<()> {
-        // Aynı profil zaten çalışıyorsa eski süreci uyar
         if self.active.lock().await.contains_key(&profile_id) {
             return Err(LauncherError::Process("Bu profil zaten çalışıyor.".into()));
         }
@@ -47,15 +48,21 @@ impl ProcessManager {
         let stderr = child.stderr.take();
 
         self.active.lock().await.insert(profile_id.clone(), child);
-        let _ = app.emit("game-state", serde_json::json!({ "profileId": &profile_id, "state": "running" }));
+        let _ = app.emit(
+            "game-state",
+            serde_json::json!({ "profileId": &profile_id, "state": "running" }),
+        );
 
         if let Some(out) = stdout {
             let app_c = app.clone();
             let pid = profile_id.clone();
             tokio::spawn(async move {
-                let mut lines = BufReader::new(out).lines();
+                let mut lines = BufReader::with_capacity(4096, out).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
-                    let _ = app_c.emit("game-log", serde_json::json!({ "profileId": &pid, "level": "info", "line": line }));
+                    let _ = app_c.emit(
+                        "game-log",
+                        serde_json::json!({ "profileId": &pid, "level": "info", "line": line }),
+                    );
                 }
             });
         }
@@ -64,9 +71,12 @@ impl ProcessManager {
             let app_c = app.clone();
             let pid = profile_id.clone();
             tokio::spawn(async move {
-                let mut lines = BufReader::new(err).lines();
+                let mut lines = BufReader::with_capacity(4096, err).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
-                    let _ = app_c.emit("game-log", serde_json::json!({ "profileId": &pid, "level": "warn", "line": line }));
+                    let _ = app_c.emit(
+                        "game-log",
+                        serde_json::json!({ "profileId": &pid, "level": "warn", "line": line }),
+                    );
                 }
             });
         }
@@ -76,12 +86,14 @@ impl ProcessManager {
         let pid_exit = profile_id.clone();
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(800)).await;
                 let mut guard = map_ref.lock().await;
                 match guard.get_mut(&pid_exit) {
                     Some(child) => match child.try_wait() {
                         Ok(Some(status)) => {
                             guard.remove(&pid_exit);
+                            drop(guard);
+                            discord.clear().await;
                             let _ = app_exit.emit(
                                 "game-state",
                                 serde_json::json!({
@@ -95,6 +107,8 @@ impl ProcessManager {
                         Ok(None) => continue,
                         Err(_) => {
                             guard.remove(&pid_exit);
+                            drop(guard);
+                            discord.clear().await;
                             let _ = app_exit.emit(
                                 "game-state",
                                 serde_json::json!({ "profileId": &pid_exit, "state": "stopped" }),
@@ -102,7 +116,11 @@ impl ProcessManager {
                             break;
                         }
                     },
-                    None => break,
+                    None => {
+                        drop(guard);
+                        discord.clear().await;
+                        break;
+                    }
                 }
             }
         });
@@ -129,6 +147,16 @@ pub fn build_gc_flags(min_ram_mb: u32, max_ram_mb: u32, preset: &str) -> Vec<Str
     ];
 
     match preset {
+        "lowmem" => flags.extend([
+            "-XX:+UseG1GC".into(),
+            "-XX:G1HeapRegionSize=4M".into(),
+            "-XX:+UseStringDeduplication".into(),
+            "-XX:SoftRefLRUPolicyMSPerMB=0".into(),
+            "-XX:MinHeapFreeRatio=5".into(),
+            "-XX:MaxHeapFreeRatio=15".into(),
+            "-XX:MaxGCPauseMillis=100".into(),
+            "-XX:+DisableExplicitGC".into(),
+        ]),
         "zgc" => flags.extend([
             "-XX:+UseZGC".into(),
             "-XX:+ZGenerational".into(),

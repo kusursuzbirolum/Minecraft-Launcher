@@ -2,10 +2,12 @@ import {
   AccountMeta,
   ClientProfile,
   ContentSearchHit,
+  ContentSort,
   DeviceCodePrompt,
   JvmConfig,
   LauncherProfile,
   ProfileContentLock,
+  ProfilePayload,
   VersionSummary,
 } from '../types/launcher';
 
@@ -32,7 +34,7 @@ export function isTauriRuntime(): boolean {
 async function invokeTauri<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const api = getTauri()?.core?.invoke;
   if (!api) {
-    throw new Error('Bu işlem yalnızca derlenmiş Kuzgun Launcher (.exe) masaüstü uygulamasında çalışır.');
+    throw new Error('Masaüstü bağlantısı kullanılamıyor.');
   }
   return api<T>(cmd, args);
 }
@@ -52,18 +54,27 @@ export const tauriApi = {
   fetchVersions: (includeSnapshots: boolean) =>
     invokeTauri<VersionSummary[]>('fetch_versions', { includeSnapshots }),
 
+  fetchLoaderVersions: (mcVersion: string, loader: string) =>
+    invokeTauri<string[]>('fetch_loader_versions', { mcVersion, loader }),
+
   listProfiles: () => invokeTauri<LauncherProfile[]>('list_profiles'),
 
-  createProfile: (payload: {
-    name: string;
-    mcVersion: string;
-    loader: string;
-    loaderVersion: string;
-    description: string;
-  }) => invokeTauri<LauncherProfile[]>('create_profile', payload),
+  createProfile: (payload: ProfilePayload) =>
+    invokeTauri<LauncherProfile[]>('create_profile', { payload }),
+
+  updateProfile: (profileId: string, payload: ProfilePayload) =>
+    invokeTauri<LauncherProfile[]>('update_profile', { profileId, payload }),
+
+  duplicateProfile: (profileId: string) =>
+    invokeTauri<LauncherProfile[]>('duplicate_profile', { profileId }),
 
   deleteProfile: (profileId: string) =>
     invokeTauri<LauncherProfile[]>('delete_profile', { profileId }),
+
+  openProfileFolder: (profileId: string, subfolder?: string) =>
+    invokeTauri<void>('open_profile_folder', { profileId, subfolder }),
+
+  openDataFolder: () => invokeTauri<void>('open_data_folder'),
 
   listAccounts: () => invokeTauri<AccountMeta[]>('list_accounts'),
 
@@ -92,6 +103,9 @@ export const tauriApi = {
     loader: string;
     kind: string;
     source: 'modrinth' | 'curseforge';
+    category?: string;
+    sort?: ContentSort;
+    offset?: number;
   }) => invokeTauri<ContentSearchHit[]>('search_content', payload),
 
   getProfileLock: (profileId: string) =>
@@ -132,6 +146,9 @@ export const tauriApi = {
       payload,
     ),
 
+  setDiscordRpc: (enabled: boolean, appId?: string) =>
+    invokeTauri<void>('set_discord_rpc', { enabled, appId: appId || null }),
+
   launchInstance: (req: {
     profileId: string;
     accountId: string;
@@ -149,6 +166,8 @@ export const tauriApi = {
         fullscreen: req.jvm.fullscreen,
         extraArgs: req.jvm.extraArgs,
         useAuthlibInjector: req.jvm.useAuthlibInjector,
+        discordRpcEnabled: req.jvm.discordRpcEnabled,
+        discordAppId: req.jvm.discordAppId || null,
       },
     }),
 

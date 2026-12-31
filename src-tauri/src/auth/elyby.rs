@@ -100,6 +100,7 @@ pub async fn authenticate(http: &Client, username: &str, password: &str) -> Resu
         domain: "authserver.ely.by".to_string(),
         last_used: Utc::now().format("%Y-%m-%d %H:%M").to_string(),
         expires_at: None,
+        has_session: true,
     })
 }
 

@@ -4,9 +4,13 @@ export type AuthProvider = 'microsoft' | 'elyby' | 'offline';
 
 export type ContentKind = 'mod' | 'resourcepack' | 'shaderpack' | 'datapack';
 
-export type GcPreset = 'zgc' | 'aikar' | 'shenandoah' | 'minimal';
+export type ContentSort = 'relevance' | 'downloads' | 'updated' | 'newest' | 'follows';
 
-export type AppRoute = 'launcher' | 'store' | 'client' | 'settings' | 'architecture';
+export type GcPreset = 'lowmem' | 'zgc' | 'aikar' | 'shenandoah' | 'minimal';
+
+export type AppRoute = 'launcher' | 'profiles' | 'mods' | 'client' | 'settings';
+
+export type HudCorner = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 
 export interface VersionSummary {
   id: string;
@@ -14,6 +18,20 @@ export interface VersionSummary {
   url: string;
   releaseTime: string;
   sha1: string;
+}
+
+export interface ProfilePayload {
+  name: string;
+  mcVersion: string;
+  loader: ModLoader;
+  loaderVersion: string;
+  description: string;
+  iconColor: string;
+  customRamMb?: number | null;
+  customMinRamMb?: number | null;
+  customWidth?: number | null;
+  customHeight?: number | null;
+  customExtraArgs?: string | null;
 }
 
 export interface LauncherProfile {
@@ -25,6 +43,13 @@ export interface LauncherProfile {
   gameDir: string;
   lastPlayed: string;
   description: string;
+  iconColor: string;
+  customRamMb?: number | null;
+  customMinRamMb?: number | null;
+  customWidth?: number | null;
+  customHeight?: number | null;
+  customExtraArgs?: string | null;
+  modCount: number;
 }
 
 export interface AccountMeta {
@@ -35,6 +60,7 @@ export interface AccountMeta {
   domain: string;
   lastUsed: string;
   expiresAt?: string | null;
+  hasSession: boolean;
 }
 
 export interface DeviceCodePrompt {
@@ -55,6 +81,8 @@ export interface JvmConfig {
   extraArgs: string;
   useAuthlibInjector: boolean;
   azureClientId: string;
+  discordRpcEnabled: boolean;
+  discordAppId: string;
 }
 
 export interface ContentSearchHit {
@@ -66,6 +94,12 @@ export interface ContentSearchHit {
   downloads: number;
   kind: ContentKind;
   source: string;
+  iconUrl?: string | null;
+  categories: string[];
+  dateModified: string;
+  followers: number;
+  clientSide: string;
+  serverSide: string;
 }
 
 export interface InstalledContentEntry {
@@ -78,6 +112,7 @@ export interface InstalledContentEntry {
   sha512: string;
   enabled: boolean;
   dependencies: string[];
+  iconUrl?: string | null;
 }
 
 export interface ProfileContentLock {
@@ -96,9 +131,24 @@ export interface ClientProfile {
   simulationDistance: number;
   biomeBlendRadius: number;
   maxFps: number;
+  lowMemoryMode: boolean;
+  hudEnabled: boolean;
+  fpsHud: boolean;
+  coordsHud: boolean;
+  memoryHud: boolean;
+  keystrokesHud: boolean;
+  cpsHud: boolean;
+  armorHud: boolean;
+  biomeHud: boolean;
   smoothCamera: boolean;
   smoothZoom: boolean;
+  zoomFov: number;
+  zoomScrollable: boolean;
   minimalHud: boolean;
+  hudScale: number;
+  hudOpacity: number;
+  accentColor: string;
+  hudCorner: HudCorner;
 }
 
 export interface LaunchLogEntry {
@@ -106,18 +156,4 @@ export interface LaunchLogEntry {
   timestamp: string;
   level: 'info' | 'warn' | 'error';
   message: string;
-}
-
-export interface RustFileEntry {
-  path: string;
-  language: 'rust' | 'toml' | 'json' | 'batch' | 'yaml' | 'markdown';
-  group:
-    | 'Kök ve Yapılandırma'
-    | 'Çekirdek (core)'
-    | 'Kimlik (auth)'
-    | 'İçerik (content)'
-    | 'İstemci (client)'
-    | 'Windows .exe Kurulum';
-  summary: string;
-  content: string;
 }

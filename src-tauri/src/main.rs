@@ -7,7 +7,7 @@ mod core;
 mod error;
 mod profiles;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
@@ -17,6 +17,7 @@ use crate::client::profile::{install_performance_bundle, ClientProfile};
 use crate::content::curseforge::CurseForgeProxyClient;
 use crate::content::models::{ContentSearchHit, ProfileContentLock};
 use crate::content::modrinth::ModrinthClient;
+use crate::core::discord::DiscordRpc;
 use crate::core::downloader::{download_batch, extract_natives_archive, DownloadTask, HashAlgo};
 use crate::core::java::ensure_java_runtime;
 use crate::core::jvm::{build_gc_flags, join_classpath, ProcessManager};
@@ -34,6 +35,7 @@ pub struct AppState {
     pub modrinth: ModrinthClient,
     pub curseforge: CurseForgeProxyClient,
     pub processes: ProcessManager,
+    pub discord: DiscordRpc,
 }
 
 impl AppState {
@@ -67,6 +69,34 @@ struct LaunchRequest {
     fullscreen: bool,
     extra_args: String,
     use_authlib_injector: bool,
+    discord_rpc_enabled: Option<bool>,
+    discord_app_id: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfilePayload {
+    name: String,
+    mc_version: String,
+    loader: String,
+    loader_version: String,
+    description: String,
+    #[serde(default = "default_accent_color")]
+    icon_color: String,
+    #[serde(default)]
+    custom_ram_mb: Option<u32>,
+    #[serde(default)]
+    custom_min_ram_mb: Option<u32>,
+    #[serde(default)]
+    custom_width: Option<u32>,
+    #[serde(default)]
+    custom_height: Option<u32>,
+    #[serde(default)]
+    custom_extra_args: Option<String>,
+}
+
+fn default_accent_color() -> String {
+    "#16A34A".to_string()
 }
 
 #[derive(serde::Serialize)]
@@ -74,6 +104,19 @@ struct LaunchRequest {
 struct BundleInstallResult {
     lock: ProfileContentLock,
     skipped: Vec<String>,
+}
+
+fn open_dir_in_os(path: &Path) -> Result<()> {
+    std::fs::create_dir_all(path)?;
+    #[cfg(target_os = "windows")]
+    let status = std::process::Command::new("explorer").arg(path).spawn();
+    #[cfg(target_os = "macos")]
+    let status = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let status = std::process::Command::new("xdg-open").arg(path).spawn();
+
+    status.map_err(|e| LauncherError::Process(format!("Klasör açılamadı: {e}")))?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -86,6 +129,18 @@ async fn fetch_versions(
 }
 
 #[tauri::command]
+async fn fetch_loader_versions(
+    state: State<'_, Arc<AppState>>,
+    mc_version: String,
+    loader: String,
+) -> Result<Vec<String>> {
+    state
+        .manifest
+        .fetch_loader_versions(&mc_version, &loader)
+        .await
+}
+
+#[tauri::command]
 async fn list_profiles(state: State<'_, Arc<AppState>>) -> Result<Vec<LauncherProfile>> {
     profiles::load_profiles(&state.profiles_path()).await
 }
@@ -93,12 +148,12 @@ async fn list_profiles(state: State<'_, Arc<AppState>>) -> Result<Vec<LauncherPr
 #[tauri::command]
 async fn create_profile(
     state: State<'_, Arc<AppState>>,
-    name: String,
-    mc_version: String,
-    loader: String,
-    loader_version: String,
-    description: String,
+    payload: ProfilePayload,
 ) -> Result<Vec<LauncherProfile>> {
+    let trimmed_name = payload.name.trim().to_string();
+    if trimmed_name.is_empty() {
+        return Err(LauncherError::UnsupportedVersion("Profil adı boş olamaz.".into()));
+    }
     let mut list = profiles::load_profiles(&state.profiles_path()).await?;
     let id = format!("prof-{}", Uuid::new_v4().simple());
     let game_dir = state.instance_dir(&id);
@@ -107,17 +162,80 @@ async fn create_profile(
         0,
         LauncherProfile {
             id,
-            name,
-            mc_version,
-            loader,
-            loader_version,
+            name: trimmed_name,
+            mc_version: payload.mc_version.trim().to_string(),
+            loader: payload.loader,
+            loader_version: payload.loader_version,
             game_dir: game_dir.to_string_lossy().to_string(),
             last_played: "Henüz açılmadı".into(),
-            description,
+            description: payload.description.trim().to_string(),
+            icon_color: payload.icon_color,
+            custom_ram_mb: payload.custom_ram_mb,
+            custom_min_ram_mb: payload.custom_min_ram_mb,
+            custom_width: payload.custom_width,
+            custom_height: payload.custom_height,
+            custom_extra_args: payload.custom_extra_args,
+            mod_count: 0,
         },
     );
     profiles::save_profiles(&state.profiles_path(), &list).await?;
-    Ok(list)
+    profiles::load_profiles(&state.profiles_path()).await
+}
+
+#[tauri::command]
+async fn update_profile(
+    state: State<'_, Arc<AppState>>,
+    profile_id: String,
+    payload: ProfilePayload,
+) -> Result<Vec<LauncherProfile>> {
+    let trimmed_name = payload.name.trim().to_string();
+    if trimmed_name.is_empty() {
+        return Err(LauncherError::UnsupportedVersion("Profil adı boş olamaz.".into()));
+    }
+    let mut list = profiles::load_profiles(&state.profiles_path()).await?;
+    let Some(target) = list.iter_mut().find(|p| p.id == profile_id) else {
+        return Err(LauncherError::UnsupportedVersion("Düzenlenecek profil bulunamadı.".into()));
+    };
+    target.name = trimmed_name;
+    target.mc_version = payload.mc_version.trim().to_string();
+    target.loader = payload.loader;
+    target.loader_version = payload.loader_version;
+    target.description = payload.description.trim().to_string();
+    target.icon_color = payload.icon_color;
+    target.custom_ram_mb = payload.custom_ram_mb;
+    target.custom_min_ram_mb = payload.custom_min_ram_mb;
+    target.custom_width = payload.custom_width;
+    target.custom_height = payload.custom_height;
+    target.custom_extra_args = payload.custom_extra_args;
+    profiles::save_profiles(&state.profiles_path(), &list).await?;
+    profiles::load_profiles(&state.profiles_path()).await
+}
+
+#[tauri::command]
+async fn duplicate_profile(
+    state: State<'_, Arc<AppState>>,
+    profile_id: String,
+) -> Result<Vec<LauncherProfile>> {
+    let mut list = profiles::load_profiles(&state.profiles_path()).await?;
+    let Some(orig) = list.iter().find(|p| p.id == profile_id).cloned() else {
+        return Err(LauncherError::UnsupportedVersion("Kopyalanacak profil bulunamadı.".into()));
+    };
+    let new_id = format!("prof-{}", Uuid::new_v4().simple());
+    let new_dir = state.instance_dir(&new_id);
+    tokio::fs::create_dir_all(&new_dir).await?;
+    list.insert(
+        0,
+        LauncherProfile {
+            id: new_id,
+            name: format!("{} (Kopya)", orig.name),
+            game_dir: new_dir.to_string_lossy().to_string(),
+            last_played: "Henüz açılmadı".into(),
+            mod_count: 0,
+            ..orig
+        },
+    );
+    profiles::save_profiles(&state.profiles_path(), &list).await?;
+    profiles::load_profiles(&state.profiles_path()).await
 }
 
 #[tauri::command]
@@ -128,7 +246,31 @@ async fn delete_profile(
     let mut list = profiles::load_profiles(&state.profiles_path()).await?;
     list.retain(|p| p.id != profile_id);
     profiles::save_profiles(&state.profiles_path(), &list).await?;
-    Ok(list)
+    profiles::load_profiles(&state.profiles_path()).await
+}
+
+#[tauri::command]
+async fn open_profile_folder(
+    state: State<'_, Arc<AppState>>,
+    profile_id: String,
+    subfolder: Option<String>,
+) -> Result<()> {
+    let base = state.instance_dir(&profile_id);
+    let target = match subfolder.as_deref() {
+        Some("mods") => base.join("mods"),
+        Some("shaderpacks") => base.join("shaderpacks"),
+        Some("resourcepacks") => base.join("resourcepacks"),
+        Some("datapacks") => base.join("datapacks"),
+        Some("logs") => base.join("logs"),
+        Some("screenshots") => base.join("screenshots"),
+        _ => base,
+    };
+    open_dir_in_os(&target)
+}
+
+#[tauri::command]
+async fn open_data_folder(state: State<'_, Arc<AppState>>) -> Result<()> {
+    open_dir_in_os(&state.data_dir)
 }
 
 #[tauri::command]
@@ -151,12 +293,13 @@ async fn add_offline_account(
         provider: AuthProvider::Offline,
         username: trimmed.to_string(),
         player_uuid: auth::offline_player_uuid(trimmed),
-        domain: "Yerel (OfflinePlayer UUIDv3)".into(),
+        domain: "Yerel (Çevrimdışı)".into(),
         last_used: chrono::Utc::now().format("%Y-%m-%d %H:%M").to_string(),
         expires_at: None,
+        has_session: true,
     });
     auth::save_accounts(&state.accounts_path(), &list).await?;
-    Ok(list)
+    auth::load_accounts(&state.accounts_path()).await
 }
 
 #[tauri::command]
@@ -170,7 +313,7 @@ async fn login_elyby(
     list.retain(|a| !(a.provider == AuthProvider::ElyBy && a.player_uuid == account.player_uuid));
     list.push(account);
     auth::save_accounts(&state.accounts_path(), &list).await?;
-    Ok(list)
+    auth::load_accounts(&state.accounts_path()).await
 }
 
 #[tauri::command]
@@ -201,7 +344,7 @@ async fn finish_microsoft_login(
     list.retain(|a| !(a.provider == AuthProvider::Microsoft && a.player_uuid == account.player_uuid));
     list.push(account);
     auth::save_accounts(&state.accounts_path(), &list).await?;
-    Ok(list)
+    auth::load_accounts(&state.accounts_path()).await
 }
 
 #[tauri::command]
@@ -222,9 +365,10 @@ async fn remove_account(
     let _ = auth::delete_secret(&account_id);
     list.retain(|a| a.id != account_id);
     auth::save_accounts(&state.accounts_path(), &list).await?;
-    Ok(list)
+    auth::load_accounts(&state.accounts_path()).await
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 async fn search_content(
     state: State<'_, Arc<AppState>>,
@@ -233,11 +377,26 @@ async fn search_content(
     loader: String,
     kind: String,
     source: String,
+    category: Option<String>,
+    sort: Option<String>,
+    offset: Option<usize>,
 ) -> Result<Vec<ContentSearchHit>> {
     if source == "curseforge" {
         return state.curseforge.search(&query, &mc_version, &loader).await;
     }
-    state.modrinth.search(&query, &mc_version, &loader, &kind, 24).await
+    state
+        .modrinth
+        .search_filtered(
+            &query,
+            &mc_version,
+            &loader,
+            &kind,
+            category.as_deref().unwrap_or("all"),
+            sort.as_deref().unwrap_or("downloads"),
+            offset.unwrap_or(0),
+            24,
+        )
+        .await
 }
 
 #[tauri::command]
@@ -245,7 +404,13 @@ async fn get_profile_lock(
     state: State<'_, Arc<AppState>>,
     profile_id: String,
 ) -> Result<ProfileContentLock> {
-    ProfileContentLock::load(&state.instance_dir(&profile_id).join("kuzgun.lock.json")).await
+    let primary = state.instance_dir(&profile_id).join("barium.lock.json");
+    let path = if primary.exists() {
+        primary
+    } else {
+        state.instance_dir(&profile_id).join("kuzgun.lock.json")
+    };
+    ProfileContentLock::load(&path).await
 }
 
 #[tauri::command]
@@ -286,7 +451,13 @@ async fn load_client_profile(
     state: State<'_, Arc<AppState>>,
     profile_id: String,
 ) -> Result<ClientProfile> {
-    ClientProfile::load(&state.instance_dir(&profile_id).join("kuzgun-client.json")).await
+    let primary = state.instance_dir(&profile_id).join("barium-client.json");
+    let path = if primary.exists() {
+        primary
+    } else {
+        state.instance_dir(&profile_id).join("kuzgun-client.json")
+    };
+    ClientProfile::load(&path).await
 }
 
 #[tauri::command]
@@ -297,7 +468,7 @@ async fn save_client_profile(
     apply_options: bool,
 ) -> Result<()> {
     let dir = state.instance_dir(&profile_id);
-    config.write_atomic(&dir.join("kuzgun-client.json")).await?;
+    config.write_atomic(&dir.join("barium-client.json")).await?;
     if apply_options {
         config.apply_to_options_txt(&dir).await?;
     }
@@ -322,11 +493,25 @@ async fn install_client_perf_bundle(
 }
 
 #[tauri::command]
+async fn set_discord_rpc(
+    state: State<'_, Arc<AppState>>,
+    enabled: bool,
+    app_id: Option<String>,
+) -> Result<()> {
+    state.discord.configure(enabled, app_id).await;
+    Ok(())
+}
+
+#[tauri::command]
 async fn stop_instance(
     state: State<'_, Arc<AppState>>,
     profile_id: String,
 ) -> Result<bool> {
-    state.processes.stop_game(&profile_id).await
+    let stopped = state.processes.stop_game(&profile_id).await?;
+    if stopped {
+        state.discord.clear().await;
+    }
+    Ok(stopped)
 }
 
 #[tauri::command]
@@ -339,19 +524,27 @@ async fn launch_instance(
         let _ = app.emit("launch-progress", serde_json::json!({ "percent": pct, "message": msg }));
     };
 
-    let all_profiles = profiles::load_profiles(&state.profiles_path()).await?;
+    let mut all_profiles = profiles::load_profiles(&state.profiles_path()).await?;
     let profile = all_profiles
         .iter()
         .find(|p| p.id == req.profile_id)
         .cloned()
         .ok_or_else(|| LauncherError::UnsupportedVersion("Profil bulunamadı.".into()))?;
 
-    let accounts = auth::load_accounts(&state.accounts_path()).await?;
+    let mut accounts = auth::load_accounts(&state.accounts_path()).await?;
     let account = accounts
         .iter()
         .find(|a| a.id == req.account_id)
         .cloned()
         .ok_or_else(|| LauncherError::Auth("Geçerli bir hesap seçin.".into()))?;
+
+    // Check credentials up-front BEFORE downloading gigabytes of game files!
+    let preloaded_secret = match account.provider {
+        AuthProvider::Offline => None,
+        AuthProvider::ElyBy | AuthProvider::Microsoft => {
+            Some(auth::load_secret(&account.id)?)
+        }
+    };
 
     let game_dir = state.instance_dir(&profile.id);
     let shared = state.shared_dir();
@@ -516,13 +709,24 @@ async fn launch_instance(
         profile.mc_version.clone()
     };
 
+    // Apply per-profile overrides when set
+    let max_ram = profile.custom_ram_mb.unwrap_or(req.max_ram_mb);
+    let min_ram = profile.custom_min_ram_mb.unwrap_or(req.min_ram_mb).min(max_ram);
+    let width = profile.custom_width.unwrap_or(req.width);
+    let height = profile.custom_height.unwrap_or(req.height);
+    let extra_args_str = profile
+        .custom_extra_args
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(&req.extra_args);
+
     // 4. Kimlik token + Ely.by authlib-injector
     let mut jvm_args = vec![
         format!("-Djava.library.path={}", natives_dir.to_string_lossy()),
-        "-Dminecraft.launcher.brand=kuzgun-launcher".to_string(),
-        "-Dminecraft.launcher.version=0.5.0".to_string(),
+        "-Dminecraft.launcher.brand=barium-launcher".to_string(),
+        "-Dminecraft.launcher.version=1.0.0".to_string(),
     ];
-    jvm_args.extend(build_gc_flags(req.min_ram_mb, req.max_ram_mb, &req.gc_preset));
+    jvm_args.extend(build_gc_flags(min_ram, max_ram, &req.gc_preset));
 
     let access_token = match account.provider {
         AuthProvider::Offline => "0".to_string(),
@@ -532,16 +736,16 @@ async fn launch_instance(
                 let jar = elyby::ensure_authlib_injector(&state.http, &state.runtimes_dir()).await?;
                 jvm_args.extend(elyby::injector_jvm_args(&jar));
             }
-            let secret = auth::load_secret(&account.id)?;
-            secret.access_token
+            preloaded_secret
+                .ok_or_else(|| LauncherError::Auth("Oturum bilgisi eksik.".into()))?
+                .access_token
         }
-        AuthProvider::Microsoft => {
-            let secret = auth::load_secret(&account.id)?;
-            secret.access_token
-        }
+        AuthProvider::Microsoft => preloaded_secret
+            .ok_or_else(|| LauncherError::Auth("Oturum bilgisi eksik.".into()))?
+            .access_token,
     };
 
-    for token in req.extra_args.split_whitespace() {
+    for token in extra_args_str.split_whitespace() {
         jvm_args.push(token.to_string());
     }
 
@@ -568,9 +772,9 @@ async fn launch_instance(
         "--userType".into(),
         if account.provider == AuthProvider::Microsoft { "msa".into() } else { "legacy".into() },
         "--width".into(),
-        req.width.to_string(),
+        width.to_string(),
         "--height".into(),
-        req.height.to_string(),
+        height.to_string(),
     ];
     if req.fullscreen {
         game_args.push("--fullscreen".into());
@@ -578,10 +782,41 @@ async fn launch_instance(
     jvm_args.extend(game_args);
 
     emit_stage(98, "Minecraft süreci başlatılıyor...");
+    let stamp = chrono::Utc::now().format("%Y-%m-%d %H:%M").to_string();
+    if let Some(p) = all_profiles.iter_mut().find(|p| p.id == req.profile_id) {
+        p.last_played = stamp.clone();
+        let _ = profiles::save_profiles(&state.profiles_path(), &all_profiles).await;
+    }
+    if let Some(a) = accounts.iter_mut().find(|a| a.id == req.account_id) {
+        a.last_used = stamp;
+        let _ = auth::save_accounts(&state.accounts_path(), &accounts).await;
+    }
+
+    let rpc_enabled = req.discord_rpc_enabled.unwrap_or(true);
+    let rpc_name = profile.name.clone();
+    let rpc_loader = profile.loader.clone();
+    let rpc_version = profile
+        .mc_version
+        .clone();
+    state.discord.configure(rpc_enabled, req.discord_app_id).await;
+
     state
         .processes
-        .spawn_game(app.clone(), profile.id, java_bin, game_dir, jvm_args)
+        .spawn_game(
+            app.clone(),
+            state.discord.clone(),
+            profile.id,
+            java_bin,
+            game_dir,
+            jvm_args,
+        )
         .await?;
+    if rpc_enabled {
+        state
+            .discord
+            .set_playing(&rpc_name, &rpc_version, &rpc_loader)
+            .await;
+    }
     emit_stage(100, "Oyun çalışıyor.");
     Ok(())
 }
@@ -590,20 +825,21 @@ fn main() {
     tracing_subscriber::fmt::init();
 
     let http = reqwest::Client::builder()
-        .user_agent("KuzgunLauncher/0.5.0")
-        .pool_max_idle_per_host(24)
+        .user_agent("BariumLauncher/1.0.0")
+        .pool_max_idle_per_host(6)
         .build()
         .expect("HTTP istemcisi başlatılamadı");
 
-    let data_dir = directories::ProjectDirs::from("org", "kuzgun", "KuzgunLauncher")
+    let data_dir = directories::ProjectDirs::from("org", "barium", "BariumLauncher")
         .map(|d| d.data_local_dir().to_path_buf())
-        .unwrap_or_else(|| PathBuf::from("./kuzgun-data"));
+        .unwrap_or_else(|| PathBuf::from("./barium-data"));
 
     let state = Arc::new(AppState {
         manifest: ManifestService::new(http.clone(), data_dir.join("cache")),
         modrinth: ModrinthClient::new(http.clone()),
         curseforge: CurseForgeProxyClient::from_env(http.clone()),
         processes: ProcessManager::default(),
+        discord: DiscordRpc::default(),
         http,
         data_dir,
     });
@@ -612,9 +848,14 @@ fn main() {
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             fetch_versions,
+            fetch_loader_versions,
             list_profiles,
             create_profile,
+            update_profile,
+            duplicate_profile,
             delete_profile,
+            open_profile_folder,
+            open_data_folder,
             list_accounts,
             add_offline_account,
             login_elyby,
@@ -629,9 +870,10 @@ fn main() {
             load_client_profile,
             save_client_profile,
             install_client_perf_bundle,
+            set_discord_rpc,
             launch_instance,
             stop_instance,
         ])
         .run(tauri::generate_context!())
-        .expect("Kuzgun Launcher çalıştırılamadı");
+        .expect("Barium Launcher çalıştırılamadı");
 }

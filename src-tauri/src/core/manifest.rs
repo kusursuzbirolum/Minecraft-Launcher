@@ -488,4 +488,59 @@ impl ManifestService {
             .find(|v| v.starts_with(&format!("{major_minor}.")))
             .ok_or_else(|| LauncherError::UnsupportedVersion(format!("NeoForge: {mc_version}")))
     }
+
+    pub async fn fetch_loader_versions(
+        &self,
+        mc_version: &str,
+        loader: &str,
+    ) -> Result<Vec<String>> {
+        match loader {
+            "fabric" => {
+                let url = format!("https://meta.fabricmc.net/v2/versions/loader/{mc_version}");
+                let entries: Vec<FabricLoaderEntry> = self
+                    .http
+                    .get(url)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
+                Ok(entries.into_iter().take(25).map(|e| e.loader.version).collect())
+            }
+            "quilt" => {
+                let url = format!("https://meta.quiltmc.org/v3/versions/loader/{mc_version}");
+                let entries: Vec<FabricLoaderEntry> = self
+                    .http
+                    .get(url)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
+                Ok(entries.into_iter().take(25).map(|e| e.loader.version).collect())
+            }
+            "neoforge" => {
+                let url =
+                    "https://maven.neoforged.net/api/maven/versions/releases/net/neoforged/neoforge";
+                let data: MavenMetadataVersions = self
+                    .http
+                    .get(url)
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json()
+                    .await?;
+                let prefix = mc_version.strip_prefix("1.").unwrap_or(mc_version);
+                let major_minor = prefix.split('.').take(2).collect::<Vec<_>>().join(".");
+                Ok(data
+                    .versions
+                    .into_iter()
+                    .rev()
+                    .filter(|v| v.starts_with(&format!("{major_minor}.")))
+                    .take(25)
+                    .collect())
+            }
+            _ => Ok(Vec::new()),
+        }
+    }
 }

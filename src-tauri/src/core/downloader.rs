@@ -107,7 +107,7 @@ pub async fn download_verified_file(http: &Client, task: &DownloadTask) -> Resul
         tokio::fs::create_dir_all(parent).await?;
     }
 
-    let temp_path = task.destination.with_extension("kuzgun.part");
+    let temp_path = task.destination.with_extension("barium.part");
     let mut stream = http
         .get(&task.url)
         .send()

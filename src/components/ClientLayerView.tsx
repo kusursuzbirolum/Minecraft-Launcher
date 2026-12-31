@@ -1,48 +1,60 @@
 import { useEffect, useState } from 'react';
-import { Download, PackagePlus, Save } from 'lucide-react';
-import { DEFAULT_CLIENT_PROFILE } from '../data/launcherData';
+import { Loader2, PackagePlus, Save } from 'lucide-react';
+import {
+  CLIENT_PRESETS,
+  DEFAULT_CLIENT_PROFILE,
+  HERO_BANNER_IMAGE,
+  HUD_ACCENT_COLORS,
+} from '../data/launcherData';
 import { tauriApi } from '../lib/tauriBridge';
-import { ClientProfile, LauncherProfile } from '../types/launcher';
-import { downloadClientProfileJson } from '../utils/zipExporter';
+import { ClientProfile, HudCorner, LauncherProfile } from '../types/launcher';
 
 interface ClientLayerViewProps {
   inTauri: boolean;
   activeProfile: LauncherProfile | undefined;
+  onProfilesUpdated: () => void;
 }
 
-export function ClientLayerView({ inTauri, activeProfile }: ClientLayerViewProps) {
+const CORNERS: { id: HudCorner; label: string }[] = [
+  { id: 'top-left', label: 'Sol Üst' },
+  { id: 'top-right', label: 'Sağ Üst' },
+  { id: 'bottom-left', label: 'Sol Alt' },
+  { id: 'bottom-right', label: 'Sağ Alt' },
+];
+
+export function ClientLayerView({
+  inTauri,
+  activeProfile,
+  onProfilesUpdated,
+}: ClientLayerViewProps) {
   const [config, setConfig] = useState<ClientProfile>(DEFAULT_CLIENT_PROFILE);
-  const [status, setStatus] = useState('');
+  const [status, setStatus] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (!inTauri || !activeProfile) return;
     void tauriApi
       .loadClientProfile(activeProfile.id)
-      .then(setConfig)
+      .then((loaded) => setConfig({ ...DEFAULT_CLIENT_PROFILE, ...loaded }))
       .catch(() => setConfig(DEFAULT_CLIENT_PROFILE));
   }, [inTauri, activeProfile]);
 
-  const handleSaveAndApply = async (applyOptions: boolean) => {
-    if (!inTauri || !activeProfile) {
-      downloadClientProfileJson(config);
-      return;
-    }
+  const handleSaveAndApply = async () => {
+    if (!inTauri || !activeProfile) return;
     setBusy(true);
-    setStatus('');
+    setStatus(null);
     try {
       await tauriApi.saveClientProfile({
         profileId: activeProfile.id,
         config,
-        applyOptions,
+        applyOptions: true,
       });
-      setStatus(
-        applyOptions
-          ? 'kuzgun-client.json kaydedildi ve options.txt optimize edildi.'
-          : 'kuzgun-client.json kaydedildi.',
-      );
+      setStatus({
+        type: 'ok',
+        text: 'barium-client.json ve options.txt güncellendi. Oyun içinde Right Shift ile HUD menüsünü açabilirsin.',
+      });
     } catch (err) {
-      setStatus(`Hata: ${String(err)}`);
+      setStatus({ type: 'error', text: String(err) });
     } finally {
       setBusy(false);
     }
@@ -51,21 +63,24 @@ export function ClientLayerView({ inTauri, activeProfile }: ClientLayerViewProps
   const handleInstallPerfBundle = async () => {
     if (!inTauri || !activeProfile) return;
     setBusy(true);
-    setStatus('Açık kaynak performans modları Modrinth üzerinden kuruluyor...');
+    setStatus(null);
     try {
       const res = await tauriApi.installClientPerfBundle({
         profileId: activeProfile.id,
         mcVersion: activeProfile.mcVersion,
         loader: activeProfile.loader,
       });
+      onProfilesUpdated();
       const count = Object.keys(res.lock.entries).length;
-      setStatus(
-        res.skipped.length > 0
-          ? `Tamamlandı (${count} paket). Bu sürümde atlanan: ${res.skipped.join(', ')}`
-          : `Performans paketi kuruldu (toplam ${count} kayıt).`,
-      );
+      setStatus({
+        type: 'ok',
+        text:
+          res.skipped.length > 0
+            ? `Düşük RAM performans paketi kuruldu (${count} toplam). Atlanan: ${res.skipped.join(', ')}`
+            : `FerriteCore, Lithium, Sodium, ImmediatelyFast ve EntityCulling kuruldu (${count} toplam).`,
+      });
     } catch (err) {
-      setStatus(`Hata: ${String(err)}`);
+      setStatus({ type: 'error', text: String(err) });
     } finally {
       setBusy(false);
     }
@@ -82,10 +97,10 @@ export function ClientLayerView({ inTauri, activeProfile }: ClientLayerViewProps
     checked: boolean;
     onChange: (val: boolean) => void;
   }) => (
-    <div className="flex items-start justify-between gap-4 rounded-xl border border-[#262F3F] bg-[#141922] p-5">
+    <div className="flex items-start justify-between gap-4 rounded-xl border border-[#232E3D] bg-[#121820] p-4">
       <div>
         <h3 className="font-display text-sm font-semibold text-[#F1F5F9]">{label}</h3>
-        <p className="mt-1 text-xs leading-relaxed text-[#94A3B8]">{desc}</p>
+        <p className="mt-0.5 text-xs leading-relaxed text-[#94A3B8]">{desc}</p>
       </div>
       <button
         type="button"
@@ -93,7 +108,7 @@ export function ClientLayerView({ inTauri, activeProfile }: ClientLayerViewProps
         aria-checked={checked}
         onClick={() => onChange(!checked)}
         className={`relative mt-0.5 inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
-          checked ? 'bg-[#16A34A]' : 'bg-[#262F3F]'
+          checked ? 'bg-[#10B981]' : 'bg-[#232E3D]'
         }`}
       >
         <span
@@ -105,54 +120,258 @@ export function ClientLayerView({ inTauri, activeProfile }: ClientLayerViewProps
     </div>
   );
 
+  const cornerPosClass =
+    config.hudCorner === 'top-right'
+      ? 'top-3 right-3 items-end'
+      : config.hudCorner === 'bottom-left'
+        ? 'bottom-3 left-3 items-start'
+        : config.hudCorner === 'bottom-right'
+          ? 'bottom-3 right-3 items-end'
+          : 'top-3 left-3 items-start';
+
+  const panelBg = `rgba(11, 15, 20, ${(config.hudOpacity / 100).toFixed(2)})`;
+
   return (
-    <div className="space-y-8">
+    <div className="space-y-7">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="font-display text-2xl font-semibold tracking-tight text-[#F1F5F9]">
-            Client Katmanı
+            Barium Client
           </h1>
           <p className="mt-1 text-sm text-[#94A3B8]">
-            Hile veya ağ manipülasyonu içermez: gerçek <span className="font-mono text-[#CBD5E1]">options.txt</span> optimizasyonu ve tek tıkla Modrinth performans modları.
+            Oyun içi HUD menüsü (<kbd className="rounded border border-[#232E3D] bg-[#121820] px-1.5 py-0.5 font-mono text-[11px] text-[#E2E8F0]">Right Shift</kbd>), yumuşak zoom (<kbd className="rounded border border-[#232E3D] bg-[#121820] px-1.5 py-0.5 font-mono text-[11px] text-[#E2E8F0]">C</kbd>) ve ultra düşük RAM optimizasyonu.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => downloadClientProfileJson(config)}
-            className="inline-flex items-center gap-2 rounded-lg border border-[#262F3F] bg-[#141922] px-4 py-2 text-xs font-medium text-[#F1F5F9] hover:bg-[#1A212D] whitespace-nowrap"
-          >
-            <Download className="h-3.5 w-3.5 text-[#22C55E]" />
-            <span>JSON İndir</span>
-          </button>
-          <button
-            type="button"
-            disabled={!inTauri || !activeProfile || busy}
-            onClick={() => void handleSaveAndApply(true)}
-            className="inline-flex items-center gap-2 rounded-lg bg-[#16A34A] px-4 py-2 text-xs font-semibold text-white hover:bg-[#15803D] disabled:opacity-50 whitespace-nowrap"
-          >
-            <Save className="h-3.5 w-3.5" />
-            <span>Kaydet ve options.txt Uygula</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          disabled={!inTauri || !activeProfile || busy}
+          onClick={() => void handleSaveAndApply()}
+          className="inline-flex shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#10B981] px-5 py-2.5 text-sm font-semibold text-[#062218] transition-colors hover:bg-[#059669] hover:text-white disabled:opacity-50"
+        >
+          {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+          <span>Kaydet ve Uygula</span>
+        </button>
       </div>
 
-      {/* One-Click Open Source Performance Bundle */}
-      <section className="flex flex-col gap-4 rounded-xl border border-[#262F3F] bg-[#141922] p-6 sm:flex-row sm:items-center sm:justify-between">
+      {/* Interactive Live HUD Preview */}
+      <section className="overflow-hidden rounded-xl border border-[#232E3D] bg-[#121820]">
+        <div className="relative h-56 w-full overflow-hidden sm:h-64">
+          <img
+            src={HERO_BANNER_IMAGE}
+            alt="Barium Client oyun içi HUD önizlemesi"
+            referrerPolicy="no-referrer"
+            className="h-full w-full object-cover object-center opacity-70"
+          />
+          <div
+            className="absolute inset-0 bg-gradient-to-t from-[#0B0F14]/80 via-[#0B0F14]/25 to-[#0B0F14]/40"
+            aria-hidden="true"
+          />
+
+          {config.hudEnabled ? (
+            <>
+              <div
+                className={`absolute flex flex-col gap-1.5 transition-all ${cornerPosClass}`}
+                style={{ transform: `scale(${config.hudScale})`, transformOrigin: config.hudCorner.replace('-', ' ') }}
+              >
+                {config.fpsHud && (
+                  <div
+                    className="rounded-[2px] px-2.5 py-1 font-mono text-xs font-medium text-[#F1F5F9] tabular-nums"
+                    style={{
+                      backgroundColor: panelBg,
+                      boxShadow: `inset 2px 0 0 ${config.accentColor}`,
+                    }}
+                  >
+                    240 FPS
+                  </div>
+                )}
+                {config.coordsHud && (
+                  <div
+                    className="rounded-[2px] px-2.5 py-1 font-mono text-xs font-medium text-[#F1F5F9] tabular-nums"
+                    style={{
+                      backgroundColor: panelBg,
+                      boxShadow: `inset 2px 0 0 ${config.accentColor}`,
+                    }}
+                  >
+                    128, 68, -42
+                  </div>
+                )}
+                {config.memoryHud && (
+                  <div
+                    className="rounded-[2px] px-2.5 py-1 font-mono text-xs font-medium text-[#F1F5F9] tabular-nums"
+                    style={{
+                      backgroundColor: panelBg,
+                      boxShadow: `inset 2px 0 0 ${config.accentColor}`,
+                    }}
+                  >
+                    742/2048 MB
+                  </div>
+                )}
+                {config.cpsHud && (
+                  <div
+                    className="rounded-[2px] px-2.5 py-1 font-mono text-xs font-medium text-[#F1F5F9] tabular-nums"
+                    style={{
+                      backgroundColor: panelBg,
+                      boxShadow: `inset 2px 0 0 ${config.accentColor}`,
+                    }}
+                  >
+                    8 | 4 CPS
+                  </div>
+                )}
+                {config.biomeHud && (
+                  <div
+                    className="rounded-[2px] px-2.5 py-1 font-mono text-xs font-medium text-[#F1F5F9]"
+                    style={{
+                      backgroundColor: panelBg,
+                      boxShadow: `inset 2px 0 0 ${config.accentColor}`,
+                    }}
+                  >
+                    plains
+                  </div>
+                )}
+              </div>
+
+              {config.keystrokesHud && (
+                <div className="absolute bottom-3 left-3 flex flex-col items-center gap-1 font-mono text-[10px] font-semibold text-[#F1F5F9]">
+                  <div
+                    className="flex h-6 w-6 items-center justify-center rounded-[2px]"
+                    style={{ backgroundColor: config.accentColor, color: '#0B0F14' }}
+                  >
+                    W
+                  </div>
+                  <div className="flex gap-1">
+                    {['A', 'S', 'D'].map((k) => (
+                      <div
+                        key={k}
+                        className="flex h-6 w-6 items-center justify-center rounded-[2px]"
+                        style={{ backgroundColor: panelBg }}
+                      >
+                        {k}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {config.armorHud && (
+                <div
+                  className="absolute bottom-3 right-3 rounded-[2px] px-2 py-1 font-mono text-[10px] text-[#CBD5E1] tabular-nums"
+                  style={{
+                    backgroundColor: panelBg,
+                    boxShadow: `inset 2px 0 0 ${config.accentColor}`,
+                  }}
+                >
+                  Zırh 100%
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="absolute inset-0 flex items-center justify-center">
+              <span className="rounded-lg bg-[#0B0F14]/80 px-4 py-2 text-xs text-[#94A3B8]">
+                Oyun içi HUD kapalı
+              </span>
+            </div>
+          )}
+
+          <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-md bg-[#0B0F14]/70 px-3 py-1 text-[11px] text-[#CBD5E1]">
+            Canlı HUD Önizleme · Oyun içi menü: Right Shift
+          </div>
+        </div>
+
+        {/* HUD Appearance Controls Bar */}
+        <div className="grid grid-cols-1 gap-5 border-t border-[#232E3D] p-5 md:grid-cols-4">
+          <div>
+            <div className="text-xs text-[#94A3B8]">Köşe Konumu</div>
+            <div className="mt-2 grid grid-cols-2 gap-1.5">
+              {CORNERS.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => setConfig((p) => ({ ...p, hudCorner: c.id }))}
+                  className={`rounded-md border px-2 py-1 text-[11px] font-medium ${
+                    config.hudCorner === c.id
+                      ? 'border-[#10B981] bg-[#10B981]/15 text-[#10B981]'
+                      : 'border-[#232E3D] bg-[#0B0F14] text-[#CBD5E1]'
+                  }`}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-xs text-[#94A3B8]">HUD Vurgu Rengi</div>
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              {HUD_ACCENT_COLORS.map((hex) => (
+                <button
+                  key={hex}
+                  type="button"
+                  onClick={() => setConfig((p) => ({ ...p, accentColor: hex }))}
+                  className={`h-7 w-7 rounded-md transition-transform ${
+                    config.accentColor === hex
+                      ? 'scale-110 ring-2 ring-[#F1F5F9] ring-offset-2 ring-offset-[#121820]'
+                      : 'hover:scale-105'
+                  }`}
+                  style={{ backgroundColor: hex }}
+                  aria-label={`Vurgu rengi ${hex}`}
+                />
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="flex justify-between text-xs text-[#94A3B8]">
+              <span>HUD Ölçeği</span>
+              <span className="font-mono text-[#F1F5F9] tabular-nums">
+                {Math.round(config.hudScale * 100)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0.8}
+              max={1.4}
+              step={0.1}
+              value={config.hudScale}
+              onChange={(e) => setConfig((p) => ({ ...p, hudScale: Number(e.target.value) }))}
+              className="mt-3 w-full accent-[#10B981]"
+            />
+          </div>
+
+          <div>
+            <div className="flex justify-between text-xs text-[#94A3B8]">
+              <span>Arka Plan Opaklığı</span>
+              <span className="font-mono text-[#F1F5F9] tabular-nums">{config.hudOpacity}%</span>
+            </div>
+            <input
+              type="range"
+              min={20}
+              max={95}
+              step={5}
+              value={config.hudOpacity}
+              onChange={(e) => setConfig((p) => ({ ...p, hudOpacity: Number(e.target.value) }))}
+              className="mt-3 w-full accent-[#10B981]"
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* One-Click Ultra-Low-RAM Mod Bundle */}
+      <section className="flex flex-col gap-4 rounded-xl border border-[#232E3D] bg-[#121820] p-5 sm:flex-row sm:items-center sm:justify-between">
         <div className="max-w-2xl">
           <h2 className="font-display text-base font-semibold text-[#F1F5F9]">
-            Açık Kaynak Performans Paketini Kur
+            Ultra Düşük RAM Mod Paketi
           </h2>
           <p className="mt-1 text-xs leading-relaxed text-[#94A3B8]">
-            Modrinth üzerinden aktif profile uyumlu <span className="font-mono text-[#CBD5E1]">Sodium, Lithium, FerriteCore, ImmediatelyFast</span> ve <span className="font-mono text-[#CBD5E1]">Iris</span> sürümlerini bağımlılıklarıyla ve SHA-512 kontrolüyle kurar.
+            Aktif profile uyumlu <span className="text-[#CBD5E1]">FerriteCore, Lithium, Sodium, ImmediatelyFast</span> ve{' '}
+            <span className="text-[#CBD5E1]">EntityCulling</span> modlarını kurar. Bellek kullanımını ciddi ölçüde düşürür.
           </p>
         </div>
         <button
           type="button"
           disabled={!inTauri || !activeProfile || activeProfile.loader === 'vanilla' || busy}
           onClick={() => void handleInstallPerfBundle()}
-          className="inline-flex items-center gap-2 rounded-lg border border-[#22C55E]/60 bg-[#16A34A]/15 px-4 py-2.5 text-xs font-semibold text-[#22C55E] hover:bg-[#16A34A]/25 disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap shrink-0"
+          className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg border border-[#10B981]/50 bg-[#10B981]/15 px-4 py-2.5 text-xs font-semibold text-[#22C55E] hover:bg-[#10B981]/25 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <PackagePlus className="h-4 w-4" />
           <span>Paketi Profile Kur</span>
@@ -160,40 +379,88 @@ export function ClientLayerView({ inTauri, activeProfile }: ClientLayerViewProps
       </section>
 
       {status && (
-        <div className="rounded-lg border border-[#262F3F] bg-[#141922] px-4 py-3 text-xs text-[#E2E8F0]">
-          {status}
+        <div
+          className={`rounded-lg border px-4 py-3 text-xs ${
+            status.type === 'error'
+              ? 'border-[#DC2626]/50 bg-[#DC2626]/10 text-[#FCA5A5]'
+              : 'border-[#10B981]/40 bg-[#10B981]/10 text-[#86EFAC]'
+          }`}
+        >
+          {status.text}
         </div>
       )}
 
-      {/* Real options.txt & Client Config Controls */}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        <ToggleRow
-          label="Varlık Gölgeleri (entityShadows)"
-          desc="Kapalıyken kalabalık bölgelerde gereksiz gölge çizim maliyetini azaltır."
-          checked={config.entityShadows}
-          onChange={(v) => setConfig((c) => ({ ...c, entityShadows: v }))}
-        />
-        <ToggleRow
-          label="Yumuşak Aydınlatma (ao)"
-          desc="Klasik ambient occlusion görselliğini korur; düşük donanımda kapatılabilir."
-          checked={config.smoothLighting}
-          onChange={(v) => setConfig((c) => ({ ...c, smoothLighting: v }))}
-        />
-        <ToggleRow
-          label="Yürüyüş Kamera Sallanması (bobView)"
-          desc="Doğal hareket hissini belirleyen istemci tarafı kamera geçişi."
-          checked={config.bobView}
-          onChange={(v) => setConfig((c) => ({ ...c, bobView: v }))}
-        />
-        <ToggleRow
-          label="Yumuşak Kamera ve Zoom Anahtarları"
-          desc="kuzgun-client.json içine uyumlu modların okuyacağı smoothCamera / smoothZoom bayraklarını yazar."
-          checked={config.smoothCamera && config.smoothZoom}
-          onChange={(v) => setConfig((c) => ({ ...c, smoothCamera: v, smoothZoom: v }))}
-        />
+      {/* HUD Modules */}
+      <div className="space-y-3">
+        <h2 className="font-display text-lg font-semibold text-[#F1F5F9]">HUD Modülleri</h2>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+          <ToggleRow
+            label="Oyun İçi HUD (K)"
+            desc="Tüm Barium Client göstergelerini tek seferde açar veya kapatır."
+            checked={config.hudEnabled}
+            onChange={(v) => setConfig((c) => ({ ...c, hudEnabled: v }))}
+          />
+          <ToggleRow
+            label="Ultra Düşük RAM Modu"
+            desc="Parçacıkları, bulutları, mipmap önbelleğini ve mesafeyi bellek dostu ayarlar."
+            checked={config.lowMemoryMode}
+            onChange={(v) => setConfig((c) => ({ ...c, lowMemoryMode: v }))}
+          />
+          <ToggleRow
+            label="FPS Sayacı"
+            desc="Önbellekli, sıfır ek bellek yüküyle anlık kare hızını gösterir."
+            checked={config.fpsHud}
+            onChange={(v) => setConfig((c) => ({ ...c, fpsHud: v }))}
+          />
+          <ToggleRow
+            label="Koordinatlar"
+            desc="X, Y, Z konumunu ekranda temiz tek satır olarak gösterir."
+            checked={config.coordsHud}
+            onChange={(v) => setConfig((c) => ({ ...c, coordsHud: v }))}
+          />
+          <ToggleRow
+            label="RAM Göstergesi"
+            desc="Oyun içi anlık kullanılan / maksimum JVM belleğini (MB) gösterir."
+            checked={config.memoryHud}
+            onChange={(v) => setConfig((c) => ({ ...c, memoryHud: v }))}
+          />
+          <ToggleRow
+            label="Keystrokes"
+            desc="W, A, S, D ve Space tuş basışlarını oyun içi köşede gösterir."
+            checked={config.keystrokesHud}
+            onChange={(v) => setConfig((c) => ({ ...c, keystrokesHud: v }))}
+          />
+          <ToggleRow
+            label="CPS Sayacı"
+            desc="Sol ve sağ tık/saniye hızını sabit bellekli tamponla ölçer."
+            checked={config.cpsHud}
+            onChange={(v) => setConfig((c) => ({ ...c, cpsHud: v }))}
+          />
+          <ToggleRow
+            label="Zırh ve Biyom Göstergesi"
+            desc="Takılı zırh parçalarını ve bulunduğun biyomu ekranda gösterir."
+            checked={config.armorHud && config.biomeHud}
+            onChange={(v) => setConfig((c) => ({ ...c, armorHud: v, biomeHud: v }))}
+          />
+        </div>
       </div>
 
-      <section className="grid grid-cols-1 gap-6 rounded-xl border border-[#262F3F] bg-[#141922] p-6 md:grid-cols-2">
+      {/* Presets & Zoom / Perf Sliders */}
+      <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        {CLIENT_PRESETS.map((preset) => (
+          <button
+            key={preset.id}
+            type="button"
+            onClick={() => setConfig((prev) => ({ ...prev, ...preset.values }))}
+            className="rounded-xl border border-[#232E3D] bg-[#121820] p-4 text-left transition-colors hover:border-[#10B981]/60"
+          >
+            <div className="font-display text-sm font-semibold text-[#F1F5F9]">{preset.label}</div>
+            <p className="mt-1 text-xs text-[#94A3B8]">{preset.desc}</p>
+          </button>
+        ))}
+      </section>
+
+      <section className="grid grid-cols-1 gap-6 rounded-xl border border-[#232E3D] bg-[#121820] p-6 md:grid-cols-2">
         <div>
           <div className="flex justify-between text-xs text-[#CBD5E1]">
             <span>Maksimum FPS Sınırı</span>
@@ -206,7 +473,7 @@ export function ClientLayerView({ inTauri, activeProfile }: ClientLayerViewProps
             step={10}
             value={config.maxFps}
             onChange={(e) => setConfig((c) => ({ ...c, maxFps: Number(e.target.value) }))}
-            className="mt-2 w-full accent-[#16A34A]"
+            className="mt-2 w-full accent-[#10B981]"
           />
         </div>
 
@@ -224,31 +491,29 @@ export function ClientLayerView({ inTauri, activeProfile }: ClientLayerViewProps
             onChange={(e) =>
               setConfig((c) => ({ ...c, simulationDistance: Number(e.target.value) }))
             }
-            className="mt-2 w-full accent-[#16A34A]"
+            className="mt-2 w-full accent-[#10B981]"
           />
         </div>
 
         <div>
           <div className="flex justify-between text-xs text-[#CBD5E1]">
-            <span>FOV Efekt Ölçeği (fovEffectScale)</span>
-            <span className="font-mono tabular-nums">{config.fovEffectScale.toFixed(2)}</span>
+            <span>Zoom FOV (C tuşu)</span>
+            <span className="font-mono tabular-nums">{config.zoomFov}°</span>
           </div>
           <input
             type="range"
-            min={0}
-            max={1}
-            step={0.05}
-            value={config.fovEffectScale}
-            onChange={(e) =>
-              setConfig((c) => ({ ...c, fovEffectScale: Number(e.target.value) }))
-            }
-            className="mt-2 w-full accent-[#16A34A]"
+            min={12}
+            max={55}
+            step={1}
+            value={config.zoomFov}
+            onChange={(e) => setConfig((c) => ({ ...c, zoomFov: Number(e.target.value) }))}
+            className="mt-2 w-full accent-[#10B981]"
           />
         </div>
 
         <div>
           <div className="flex justify-between text-xs text-[#CBD5E1]">
-            <span>Biyom Karışım Yarıçapı (biomeBlendRadius)</span>
+            <span>Biyom Karışım Yarıçapı</span>
             <span className="font-mono tabular-nums">{config.biomeBlendRadius}</span>
           </div>
           <input
@@ -260,7 +525,7 @@ export function ClientLayerView({ inTauri, activeProfile }: ClientLayerViewProps
             onChange={(e) =>
               setConfig((c) => ({ ...c, biomeBlendRadius: Number(e.target.value) }))
             }
-            className="mt-2 w-full accent-[#16A34A]"
+            className="mt-2 w-full accent-[#10B981]"
           />
         </div>
       </section>

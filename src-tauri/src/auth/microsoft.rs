@@ -229,5 +229,6 @@ async fn exchange_ms_tokens(
         domain: "Microsoft OAuth2".to_string(),
         last_used: Utc::now().format("%Y-%m-%d %H:%M").to_string(),
         expires_at: Some(Utc::now() + Duration::seconds(mc_login.expires_in)),
+        has_session: true,
     })
 }

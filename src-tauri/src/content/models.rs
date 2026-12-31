@@ -23,6 +23,18 @@ pub struct ContentSearchHit {
     pub downloads: u64,
     pub kind: ContentKind,
     pub source: String,
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    #[serde(default)]
+    pub categories: Vec<String>,
+    #[serde(default)]
+    pub date_modified: String,
+    #[serde(default)]
+    pub followers: u64,
+    #[serde(default)]
+    pub client_side: String,
+    #[serde(default)]
+    pub server_side: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,6 +49,8 @@ pub struct InstalledContentEntry {
     pub sha512: String,
     pub enabled: bool,
     pub dependencies: Vec<String>,
+    #[serde(default)]
+    pub icon_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

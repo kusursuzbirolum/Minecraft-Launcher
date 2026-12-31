@@ -5,39 +5,111 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// Hile veya yetkisiz ağ manipülasyonu içermeyen istemci yapılandırması.
+/// Barium Client modu (`barium-client.json`) ve `options.txt` ile 1:1 eşitlenen yapılandırma.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientProfile {
+    #[serde(default = "default_schema")]
     pub schema_version: u8,
+    // Oyun performansı & options.txt
+    #[serde(default)]
     pub entity_shadows: bool,
+    #[serde(default = "default_true")]
     pub smooth_lighting: bool,
+    #[serde(default = "default_true")]
     pub bob_view: bool,
+    #[serde(default = "default_fov_effect")]
     pub fov_effect_scale: f32,
+    #[serde(default = "default_screen_effect")]
     pub screen_effect_scale: f32,
+    #[serde(default = "default_sim_dist")]
     pub simulation_distance: u8,
+    #[serde(default = "default_biome_blend")]
     pub biome_blend_radius: u8,
+    #[serde(default = "default_max_fps")]
     pub max_fps: u32,
+    #[serde(default = "default_true")]
+    pub low_memory_mode: bool,
+    // Barium Client oyun içi HUD modülleri (Right Shift menüsü)
+    #[serde(default = "default_true")]
+    pub hud_enabled: bool,
+    #[serde(default = "default_true")]
+    pub fps_hud: bool,
+    #[serde(default = "default_true")]
+    pub coords_hud: bool,
+    #[serde(default = "default_true")]
+    pub memory_hud: bool,
+    #[serde(default)]
+    pub keystrokes_hud: bool,
+    #[serde(default)]
+    pub cps_hud: bool,
+    #[serde(default)]
+    pub armor_hud: bool,
+    #[serde(default)]
+    pub biome_hud: bool,
+    #[serde(default = "default_true")]
     pub smooth_camera: bool,
+    #[serde(default = "default_true")]
     pub smooth_zoom: bool,
+    #[serde(default = "default_zoom_fov")]
+    pub zoom_fov: u8,
+    #[serde(default = "default_true")]
+    pub zoom_scrollable: bool,
+    #[serde(default = "default_true")]
     pub minimal_hud: bool,
+    #[serde(default = "default_hud_scale")]
+    pub hud_scale: f32,
+    #[serde(default = "default_hud_opacity")]
+    pub hud_opacity: u8,
+    #[serde(default = "default_accent_color")]
+    pub accent_color: String,
+    #[serde(default = "default_corner")]
+    pub hud_corner: String,
 }
+
+fn default_schema() -> u8 { 2 }
+fn default_true() -> bool { true }
+fn default_fov_effect() -> f32 { 0.4 }
+fn default_screen_effect() -> f32 { 0.5 }
+fn default_sim_dist() -> u8 { 6 }
+fn default_biome_blend() -> u8 { 1 }
+fn default_max_fps() -> u32 { 140 }
+fn default_zoom_fov() -> u8 { 25 }
+fn default_hud_scale() -> f32 { 1.0 }
+fn default_hud_opacity() -> u8 { 70 }
+fn default_accent_color() -> String { "#10B981".to_string() }
+fn default_corner() -> String { "top-left".to_string() }
 
 impl Default for ClientProfile {
     fn default() -> Self {
         Self {
-            schema_version: 1,
+            schema_version: 2,
             entity_shadows: false,
             smooth_lighting: true,
             bob_view: true,
             fov_effect_scale: 0.4,
             screen_effect_scale: 0.5,
-            simulation_distance: 8,
-            biome_blend_radius: 2,
-            max_fps: 260,
+            simulation_distance: 6,
+            biome_blend_radius: 1,
+            max_fps: 140,
+            low_memory_mode: true,
+            hud_enabled: true,
+            fps_hud: true,
+            coords_hud: true,
+            memory_hud: true,
+            keystrokes_hud: false,
+            cps_hud: false,
+            armor_hud: false,
+            biome_hud: false,
             smooth_camera: true,
             smooth_zoom: true,
+            zoom_fov: 25,
+            zoom_scrollable: true,
             minimal_hud: true,
+            hud_scale: 1.0,
+            hud_opacity: 70,
+            accent_color: "#10B981".to_string(),
+            hud_corner: "top-left".to_string(),
         }
     }
 }
@@ -62,7 +134,7 @@ impl ClientProfile {
         Ok(())
     }
 
-    /// Mevcut tuş atamalarını bozmadan Minecraft options.txt dosyasına performans ve hareket ayarlarını yazar.
+    /// Mevcut tuş atamalarını bozmadan Minecraft options.txt dosyasına düşük RAM ve performans ayarlarını yazar.
     pub async fn apply_to_options_txt(&self, game_dir: &Path) -> Result<()> {
         tokio::fs::create_dir_all(game_dir).await?;
         let options_path = game_dir.join("options.txt");
@@ -88,6 +160,15 @@ impl ClientProfile {
         map.insert("maxFps".into(), self.max_fps.to_string());
         map.insert("pauseOnLostFocus".into(), "false".into());
 
+        if self.low_memory_mode {
+            // Bellek kullanımını (GPU + JVM chunk/doku önbelleği) minimuma indir
+            map.insert("graphicsMode".into(), "0".into());
+            map.insert("particles".into(), "2".into());
+            map.insert("renderClouds".into(), "\"false\"".into());
+            map.insert("mipmapLevels".into(), "0".into());
+            map.insert("entityDistanceScaling".into(), "0.5".into());
+        }
+
         let out = map
             .into_iter()
             .map(|(k, v)| format!("{k}:{v}"))
@@ -108,9 +189,17 @@ pub async fn install_performance_bundle(
     mc_version: &str,
     loader: &str,
 ) -> Result<(ProfileContentLock, Vec<String>)> {
-    let slugs = ["sodium", "lithium", "ferrite-core", "immediatelyfast", "iris"];
+    let slugs = ["ferrite-core", "lithium", "sodium", "immediatelyfast", "entityculling"];
     let mut skipped = Vec::new();
-    let mut last_lock = ProfileContentLock::load(&game_dir.join("kuzgun.lock.json")).await?;
+    let lock_path = {
+        let primary = game_dir.join("barium.lock.json");
+        if primary.exists() {
+            primary
+        } else {
+            game_dir.join("kuzgun.lock.json")
+        }
+    };
+    let mut last_lock = ProfileContentLock::load(&lock_path).await?;
 
     for slug in slugs {
         match modrinth.install_project(slug, game_dir, mc_version, loader).await {

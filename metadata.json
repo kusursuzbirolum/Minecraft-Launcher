@@ -1,6 +1,6 @@
 {
-  "name": "Kuzgun Launcher",
-  "description": "Rust ve Tauri tabanlı yüksek performanslı Minecraft başlatıcı, özel istemci katmanı ve Windows kurulum (.exe) mimarisi çalışma alanı.",
+  "name": "Barium Launcher",
+  "description": "Ultra düşük RAM tüketimli, Rust ve Tauri v2 tabanlı Minecraft başlatıcı, özel Fabric HUD modu ve Discord Rich Presence entegrasyonu.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
