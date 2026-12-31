@@ -29,18 +29,20 @@ interface LauncherViewProps {
   launchState: 'idle' | 'preparing' | 'running';
   launchProgress: number;
   launchStageLabel: string;
+  launchError?: string | null;
   logs: LaunchLogEntry[];
   onSelectProfile: (profileId: string) => void;
   onSelectAccount: (accountId: string) => void;
   onOpenCreateProfile: () => void;
   onOpenEditProfile: (profile: LauncherProfile) => void;
   onOpenProfilesPage: () => void;
-  onOpenMods: () => void;
+  onOpenMods: (section?: 'mod' | 'resourcepack' | 'shaderpack' | 'world' | 'datapack', tab?: 'discover' | 'installed') => void;
   onOpenSettings: () => void;
   onOpenFolder: (profileId: string) => void;
-  onLaunch: () => void;
+  onLaunch: (verifyFiles?: boolean) => void;
   onStop: () => void;
   onClearLogs: () => void;
+  onDismissError?: () => void;
 }
 
 export function LauncherView({
@@ -52,6 +54,7 @@ export function LauncherView({
   launchState,
   launchProgress,
   launchStageLabel,
+  launchError,
   logs,
   onSelectProfile,
   onSelectAccount,
@@ -64,6 +67,7 @@ export function LauncherView({
   onLaunch,
   onStop,
   onClearLogs,
+  onDismissError,
 }: LauncherViewProps) {
   const [heroError, setHeroError] = useState(false);
   const [consoleOpen, setConsoleOpen] = useState(false);
@@ -136,23 +140,44 @@ export function LauncherView({
                     <button
                       type="button"
                       onClick={() => onOpenEditProfile(activeProfile)}
-                      className="inline-flex items-center gap-1.5 hover:text-[#22C55E]"
+                      className="inline-flex items-center gap-1.5 hover:text-[#10B981]"
                     >
                       <Pencil className="h-3.5 w-3.5" />
                       <span>Düzenle</span>
                     </button>
                     <button
                       type="button"
-                      onClick={onOpenMods}
-                      className="inline-flex items-center gap-1.5 hover:text-[#22C55E]"
+                      onClick={() => onOpenMods('mod', 'discover')}
+                      className="inline-flex items-center gap-1.5 hover:text-[#10B981]"
                     >
                       <Package className="h-3.5 w-3.5" />
                       <span>Modlar ({activeProfile.modCount})</span>
                     </button>
                     <button
                       type="button"
+                      onClick={() => onOpenMods('shaderpack', 'installed')}
+                      className="hover:text-[#10B981]"
+                    >
+                      Shaderlar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenMods('resourcepack', 'installed')}
+                      className="hover:text-[#10B981]"
+                    >
+                      Kaynaklar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onOpenMods('world', 'installed')}
+                      className="hover:text-[#10B981]"
+                    >
+                      Dünyalar
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => onOpenFolder(activeProfile.id)}
-                      className="inline-flex items-center gap-1.5 hover:text-[#22C55E]"
+                      className="inline-flex items-center gap-1.5 hover:text-[#10B981]"
                     >
                       <FolderOpen className="h-3.5 w-3.5" />
                       <span>Klasör</span>
@@ -189,43 +214,58 @@ export function LauncherView({
               )}
 
               {activeProfile ? (
-                <button
-                  type="button"
-                  disabled={!canLaunch && launchState === 'idle'}
-                  onClick={() => {
-                    if (launchState === 'idle') {
-                      setConsoleOpen(true);
-                      onLaunch();
-                    } else {
-                      onStop();
-                    }
-                  }}
-                  className={`inline-flex items-center justify-center gap-2.5 rounded-lg px-9 py-3 text-sm font-semibold transition-colors whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50 ${
-                    launchState === 'idle'
-                      ? 'bg-[#16A34A] text-white hover:bg-[#15803D]'
-                      : 'bg-[#DC2626] text-white hover:bg-[#B91C1C]'
-                  }`}
-                >
-                  {launchState === 'idle' ? (
-                    <>
-                      <Play className="h-4 w-4 fill-current" />
-                      <span>Oyna</span>
-                    </>
-                  ) : (
-                    <>
-                      <Square className="h-3.5 w-3.5 fill-current" />
-                      <span>{launchState === 'preparing' ? 'İptal' : 'Durdur'}</span>
-                    </>
-                  )}
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!canLaunch && launchState === 'idle'}
+                    onClick={() => {
+                      if (launchState === 'idle') {
+                        setConsoleOpen(true);
+                        onLaunch(false);
+                      } else {
+                        onStop();
+                      }
+                    }}
+                    className={`inline-flex items-center justify-center gap-2.5 rounded-lg px-9 py-3 text-sm font-semibold transition-colors whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-50 ${
+                      launchState === 'idle'
+                        ? 'bg-[#10B981] text-[#062218] hover:bg-[#059669] hover:text-white'
+                        : 'bg-[#DC2626] text-white hover:bg-[#B91C1C]'
+                    }`}
+                  >
+                    {launchState === 'idle' ? (
+                      <>
+                        <Play className="h-4 w-4 fill-current" />
+                        <span>Oyna</span>
+                      </>
+                    ) : (
+                      <>
+                        <Square className="h-3.5 w-3.5 fill-current" />
+                        <span>{launchState === 'preparing' ? 'İptal Et' : 'Durdur'}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               ) : (
                 <button
                   type="button"
                   onClick={onOpenCreateProfile}
-                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#16A34A] px-6 py-3 text-sm font-semibold text-white hover:bg-[#15803D] whitespace-nowrap"
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#10B981] px-6 py-3 text-sm font-semibold text-[#062218] hover:bg-[#059669] hover:text-white whitespace-nowrap"
                 >
                   <Plus className="h-4 w-4" />
                   <span>İlk Profili Oluştur</span>
+                </button>
+              )}
+
+              {launchState === 'idle' && canLaunch && activeProfile && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConsoleOpen(true);
+                    onLaunch(true);
+                  }}
+                  className="text-[11px] text-[#94A3B8] hover:text-[#10B981]"
+                >
+                  Dosyaları doğrulayarak başlat
                 </button>
               )}
 
@@ -242,7 +282,7 @@ export function LauncherView({
                 <button
                   type="button"
                   onClick={onOpenSettings}
-                  className="text-xs font-medium text-[#22C55E] hover:underline"
+                  className="text-xs font-medium text-[#10B981] hover:underline"
                 >
                   Oynamak için hesap ekle
                 </button>
@@ -251,16 +291,43 @@ export function LauncherView({
           </div>
         </div>
 
-        {launchState !== 'idle' && (
-          <div className="border-t border-[#262F3F] bg-[#0D1117] px-6 py-3.5">
-            <div className="flex items-center justify-between text-xs text-[#CBD5E1]">
-              <span>{launchStageLabel}</span>
-              <span className="font-mono tabular-nums">{launchProgress}%</span>
+        {launchError && launchState === 'idle' && (
+          <div className="flex items-start justify-between gap-3 border-t border-[#DC2626]/40 bg-[#DC2626]/10 px-6 py-3 text-xs text-[#FCA5A5]">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#F87171]" />
+              <div>
+                <div className="font-semibold text-[#FEE2E2]">Oyun başlatılamadı / kapandı</div>
+                <div className="mt-0.5 break-all">{launchError}</div>
+              </div>
             </div>
-            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#1A212D]">
+            {onDismissError && (
+              <button
+                type="button"
+                onClick={onDismissError}
+                className="shrink-0 text-[11px] text-[#FCA5A5] hover:text-white"
+              >
+                Kapat
+              </button>
+            )}
+          </div>
+        )}
+
+        {launchState !== 'idle' && (
+          <div className="border-t border-[#232E3D] bg-[#0B0F14] px-6 py-3.5">
+            <div className="flex items-center justify-between text-xs text-[#CBD5E1]">
+              <span>
+                {launchState === 'running'
+                  ? 'Minecraft çalışıyor'
+                  : launchStageLabel || 'Hazırlanıyor...'}
+              </span>
+              <span className="font-mono tabular-nums">
+                {launchState === 'running' ? '100%' : `${launchProgress}%`}
+              </span>
+            </div>
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#18202B]">
               <div
-                className="h-full bg-[#22C55E] transition-all duration-200"
-                style={{ width: `${launchProgress}%` }}
+                className="h-full bg-[#10B981] transition-all duration-150"
+                style={{ width: `${launchState === 'running' ? 100 : Math.max(4, launchProgress)}%` }}
               />
             </div>
           </div>

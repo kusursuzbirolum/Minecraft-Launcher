@@ -8,6 +8,7 @@ import net.minecraft.entity.EquipmentSlot;
 import net.minecraft.item.ItemStack;
 import net.minecraft.registry.entry.RegistryEntry;
 import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Direction;
 import net.minecraft.world.biome.Biome;
 import org.barium.client.BariumClientMod;
 import org.barium.client.config.BariumConfig;
@@ -22,13 +23,14 @@ public final class BariumHudRenderer {
     private static int leftHead = 0;
     private static int rightHead = 0;
 
-    // Önbelleğe alınmış metin satırları (her 150ms'de bir güncellenir)
+    // Önbelleğe alınmış metin satırları (her 180ms'de bir güncellenir)
     private static long lastRefreshMs = 0L;
     private static String cachedFps = "0 FPS";
     private static String cachedCoords = "0, 0, 0";
     private static String cachedMem = "0 MB";
     private static String cachedCps = "0 | 0 CPS";
     private static String cachedBiome = "";
+    private static String cachedDirection = "Kuzey";
 
     private static final EquipmentSlot[] ARMOR_SLOTS = {
             EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET
@@ -56,6 +58,16 @@ public final class BariumHudRenderer {
         return count;
     }
 
+    private static String directionTr(Direction dir) {
+        return switch (dir) {
+            case NORTH -> "K (North)";
+            case SOUTH -> "G (South)";
+            case EAST -> "D (East)";
+            case WEST -> "B (West)";
+            default -> "";
+        };
+    }
+
     private static void refreshCachedStrings(MinecraftClient client, BariumConfig cfg) {
         long now = System.currentTimeMillis();
         if ((now - lastRefreshMs) < 180L) {
@@ -80,6 +92,9 @@ public final class BariumHudRenderer {
             int l = countRecentClicks(LEFT_CLICKS, now);
             int r = countRecentClicks(RIGHT_CLICKS, now);
             cachedCps = l + " | " + r + " CPS";
+        }
+        if (cfg.directionHud && client.player != null) {
+            cachedDirection = directionTr(client.player.getHorizontalFacing());
         }
         if (cfg.biomeHud && client.world != null && client.player != null) {
             RegistryEntry<Biome> entry = client.world.getBiome(client.player.getBlockPos());
@@ -122,13 +137,16 @@ public final class BariumHudRenderer {
         int y = bottomAligned ? scaledH - 22 : 8;
         int step = bottomAligned ? -15 : 15;
 
-        // Bilgi kutucukları
         if (cfg.fpsHud) {
             drawPill(ctx, font, cachedFps, x, y, rightAligned, bg, accent, textCol);
             y += step;
         }
         if (cfg.coordsHud) {
             drawPill(ctx, font, cachedCoords, x, y, rightAligned, bg, accent, textCol);
+            y += step;
+        }
+        if (cfg.directionHud && !cachedDirection.isEmpty()) {
+            drawPill(ctx, font, cachedDirection, x, y, rightAligned, bg, accent, textCol);
             y += step;
         }
         if (cfg.memoryHud) {
@@ -143,7 +161,6 @@ public final class BariumHudRenderer {
             drawPill(ctx, font, cachedBiome, x, y, rightAligned, bg, accent, textCol);
         }
 
-        // Keystrokes (sol alt)
         if (cfg.keystrokesHud) {
             int kx = 8;
             int ky = scaledH - 72;
@@ -154,7 +171,6 @@ public final class BariumHudRenderer {
             drawWideKey(ctx, font, "SPACE", kx, ky + 44, 64, client.options.jumpKey.isPressed(), bg, accent, textCol);
         }
 
-        // Zırh dayanıklılık göstergesi (sağ alt)
         if (cfg.armorHud) {
             int ax = scaledW - 24;
             int ay = scaledH - 80;

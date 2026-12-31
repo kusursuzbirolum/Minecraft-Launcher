@@ -6,6 +6,7 @@ import {
   DeviceCodePrompt,
   JvmConfig,
   LauncherProfile,
+  ProfileAsset,
   ProfileContentLock,
   ProfilePayload,
   VersionSummary,
@@ -73,6 +74,31 @@ export const tauriApi = {
 
   openProfileFolder: (profileId: string, subfolder?: string) =>
     invokeTauri<void>('open_profile_folder', { profileId, subfolder }),
+
+  listProfileAssets: (profileId: string, kind: string) =>
+    invokeTauri<ProfileAsset[]>('list_profile_assets', { profileId, kind }),
+
+  toggleProfileFile: (payload: {
+    profileId: string;
+    kind: string;
+    filename: string;
+    enabled: boolean;
+  }) => invokeTauri<void>('toggle_profile_file', payload),
+
+  deleteProfileAsset: (payload: {
+    profileId: string;
+    kind: string;
+    name: string;
+  }) => invokeTauri<void>('delete_profile_asset', payload),
+
+  importProfileFile: (payload: {
+    profileId: string;
+    kind: string;
+    filename: string;
+    bytes: number[];
+  }) => invokeTauri<void>('import_profile_file', payload),
+
+  getRunningProfiles: () => invokeTauri<string[]>('get_running_profiles'),
 
   openDataFolder: () => invokeTauri<void>('open_data_folder'),
 
@@ -153,6 +179,7 @@ export const tauriApi = {
     profileId: string;
     accountId: string;
     jvm: JvmConfig;
+    verifyFiles?: boolean;
   }) =>
     invokeTauri<void>('launch_instance', {
       req: {
@@ -168,6 +195,7 @@ export const tauriApi = {
         useAuthlibInjector: req.jvm.useAuthlibInjector,
         discordRpcEnabled: req.jvm.discordRpcEnabled,
         discordAppId: req.jvm.discordAppId || null,
+        verifyFiles: Boolean(req.verifyFiles),
       },
     }),
 

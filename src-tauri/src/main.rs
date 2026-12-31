@@ -18,7 +18,10 @@ use crate::content::curseforge::CurseForgeProxyClient;
 use crate::content::models::{ContentSearchHit, ProfileContentLock};
 use crate::content::modrinth::ModrinthClient;
 use crate::core::discord::DiscordRpc;
-use crate::core::downloader::{download_batch, extract_natives_archive, DownloadTask, HashAlgo};
+use crate::core::downloader::{
+    download_batch_with_cancel, download_verified_file_fast, extract_natives_archive,
+    DownloadTask, HashAlgo,
+};
 use crate::core::java::ensure_java_runtime;
 use crate::core::jvm::{build_gc_flags, join_classpath, ProcessManager};
 use crate::core::manifest::{
@@ -26,7 +29,9 @@ use crate::core::manifest::{
     ManifestService, VersionSummary,
 };
 use crate::error::{LauncherError, Result};
-use crate::profiles::LauncherProfile;
+use crate::profiles::{LauncherProfile, ProfileAsset};
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 pub struct AppState {
     pub http: reqwest::Client,
@@ -71,6 +76,7 @@ struct LaunchRequest {
     use_authlib_injector: bool,
     discord_rpc_enabled: Option<bool>,
     discord_app_id: Option<String>,
+    verify_files: Option<bool>,
 }
 
 #[derive(serde::Deserialize)]
@@ -96,7 +102,7 @@ struct ProfilePayload {
 }
 
 fn default_accent_color() -> String {
-    "#16A34A".to_string()
+    "#10B981".to_string()
 }
 
 #[derive(serde::Serialize)]
@@ -261,11 +267,69 @@ async fn open_profile_folder(
         Some("shaderpacks") => base.join("shaderpacks"),
         Some("resourcepacks") => base.join("resourcepacks"),
         Some("datapacks") => base.join("datapacks"),
+        Some("saves") | Some("worlds") => base.join("saves"),
         Some("logs") => base.join("logs"),
         Some("screenshots") => base.join("screenshots"),
         _ => base,
     };
     open_dir_in_os(&target)
+}
+
+#[tauri::command]
+async fn list_profile_assets(
+    state: State<'_, Arc<AppState>>,
+    profile_id: String,
+    kind: String,
+) -> Result<Vec<ProfileAsset>> {
+    profiles::list_profile_assets(&state.instance_dir(&profile_id), &kind).await
+}
+
+#[tauri::command]
+async fn toggle_profile_file(
+    state: State<'_, Arc<AppState>>,
+    profile_id: String,
+    kind: String,
+    filename: String,
+    enabled: bool,
+) -> Result<()> {
+    profiles::toggle_profile_file(&state.instance_dir(&profile_id), &kind, &filename, enabled).await
+}
+
+#[tauri::command]
+async fn delete_profile_asset(
+    state: State<'_, Arc<AppState>>,
+    profile_id: String,
+    kind: String,
+    name: String,
+) -> Result<()> {
+    profiles::delete_profile_asset(&state.instance_dir(&profile_id), &kind, &name).await
+}
+
+#[tauri::command]
+async fn import_profile_file(
+    state: State<'_, Arc<AppState>>,
+    profile_id: String,
+    kind: String,
+    filename: String,
+    bytes: Vec<u8>,
+) -> Result<()> {
+    if bytes.len() > 150 * 1024 * 1024 {
+        return Err(LauncherError::Process("Dosya boyutu 150 MB sınırını aşıyor.".into()));
+    }
+    profiles::import_profile_file(&state.instance_dir(&profile_id), &kind, &filename, bytes).await
+}
+
+#[tauri::command]
+async fn get_running_profiles(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<String>> {
+    let mut running = state.processes.running_profiles().await;
+    for prep in state.processes.preparing_profiles().await {
+        if !running.contains(&prep) {
+            running.push(prep);
+        }
+    }
+    Ok(running)
 }
 
 #[tauri::command]
@@ -520,9 +584,67 @@ async fn launch_instance(
     state: State<'_, Arc<AppState>>,
     req: LaunchRequest,
 ) -> Result<()> {
+    let profile_id = req.profile_id.clone();
+    let cancel_flag = match state.processes.begin_prepare(&profile_id).await {
+        Ok(flag) => flag,
+        Err(err) => {
+            let _ = app.emit(
+                "game-state",
+                serde_json::json!({
+                    "profileId": &profile_id,
+                    "state": "failed",
+                    "error": err.to_string(),
+                }),
+            );
+            return Err(err);
+        }
+    };
+
+    let _ = app.emit(
+        "game-state",
+        serde_json::json!({ "profileId": &profile_id, "state": "preparing" }),
+    );
+    let _ = app.emit(
+        "launch-progress",
+        serde_json::json!({ "percent": 5, "message": "Profil ve hesap doğrulanıyor..." }),
+    );
+
+    let result = run_launch_pipeline(app.clone(), state.inner().clone(), req, cancel_flag.clone()).await;
+    state.processes.finish_prepare(&profile_id).await;
+
+    if let Err(err) = &result {
+        let was_cancelled = cancel_flag.load(Ordering::Relaxed);
+        let _ = app.emit(
+            "game-state",
+            serde_json::json!({
+                "profileId": &profile_id,
+                "state": if was_cancelled { "stopped" } else { "failed" },
+                "error": if was_cancelled { None } else { Some(err.to_string()) },
+            }),
+        );
+    }
+
+    result
+}
+
+async fn run_launch_pipeline(
+    app: AppHandle,
+    state: Arc<AppState>,
+    req: LaunchRequest,
+    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> Result<()> {
     let emit_stage = |pct: u8, msg: &str| {
         let _ = app.emit("launch-progress", serde_json::json!({ "percent": pct, "message": msg }));
     };
+    let check_cancel = || -> Result<()> {
+        if cancel.load(Ordering::Relaxed) {
+            Err(LauncherError::Process("Başlatma iptal edildi.".into()))
+        } else {
+            Ok(())
+        }
+    };
+
+    let fast_verify = !req.verify_files.unwrap_or(false);
 
     let mut all_profiles = profiles::load_profiles(&state.profiles_path()).await?;
     let profile = all_profiles
@@ -538,13 +660,14 @@ async fn launch_instance(
         .cloned()
         .ok_or_else(|| LauncherError::Auth("Geçerli bir hesap seçin.".into()))?;
 
-    // Check credentials up-front BEFORE downloading gigabytes of game files!
     let preloaded_secret = match account.provider {
         AuthProvider::Offline => None,
         AuthProvider::ElyBy | AuthProvider::Microsoft => {
             Some(auth::load_secret(&account.id)?)
         }
     };
+
+    check_cancel()?;
 
     let game_dir = state.instance_dir(&profile.id);
     let shared = state.shared_dir();
@@ -555,7 +678,7 @@ async fn launch_instance(
     tokio::fs::create_dir_all(&natives_dir).await?;
     tokio::fs::create_dir_all(&versions_dir).await?;
 
-    emit_stage(8, "Sürüm ve modloader manifestleri birleştiriliyor...");
+    emit_stage(12, "Sürüm ve modloader manifestleri hazırlanıyor...");
     let loader_ver = if profile.loader_version == "—" || profile.loader_version.is_empty() {
         None
     } else {
@@ -566,11 +689,19 @@ async fn launch_instance(
         .resolve_merged_meta(&profile.mc_version, &profile.loader, loader_ver)
         .await?;
 
-    let java_major = meta.java_major();
-    emit_stage(18, &format!("Java {java_major} çalışma zamanı kontrol ediliyor..."));
-    let java_bin = ensure_java_runtime(&state.http, java_major, &state.runtimes_dir()).await?;
+    check_cancel()?;
 
-    // 1. Client JAR indirme
+    let java_major = meta.java_major();
+    emit_stage(20, &format!("Java {java_major} kontrol ediliyor..."));
+    let app_java = app.clone();
+    let java_bin = ensure_java_runtime(&state.http, java_major, &state.runtimes_dir(), move |msg| {
+        let _ = app_java.emit("launch-progress", serde_json::json!({ "percent": 22, "message": msg }));
+    })
+    .await?;
+
+    check_cancel()?;
+
+    // 1. Client JAR
     let client_jar = versions_dir.join(format!("{}.jar", profile.mc_version));
     let mut core_tasks = Vec::new();
     if let Some(dl) = &meta.downloads {
@@ -646,10 +777,10 @@ async fn launch_instance(
         }
     }
 
-    emit_stage(30, "Oyun ve kütüphane dosyaları indiriliyor (SHA-1)...");
+    emit_stage(28, if fast_verify { "Kütüphaneler kontrol ediliyor..." } else { "Kütüphaneler doğrulanıyor (SHA-1)..." });
     let app_dl = app.clone();
-    download_batch(state.http.clone(), core_tasks, 12, move |done, total| {
-        let pct = 30 + ((done as f32 / total as f32) * 32.0) as u8;
+    download_batch_with_cancel(state.http.clone(), core_tasks, 16, fast_verify, Some(cancel.clone()), move |done, total| {
+        let pct = 28 + ((done as f32 / total as f32) * 32.0) as u8;
         let _ = app_dl.emit(
             "launch-progress",
             serde_json::json!({ "percent": pct, "message": format!("Kütüphane {done}/{total}") }),
@@ -657,26 +788,44 @@ async fn launch_instance(
     })
     .await?;
 
-    emit_stage(64, "Native kütüphaneler çıkartılıyor...");
-    for archive in native_archives {
-        if archive.exists() {
-            extract_natives_archive(&archive, &natives_dir)?;
-        }
+    check_cancel()?;
+
+    // Native çıkartmayı damgalı & spawn_blocking ile hızlı yap
+    let natives_stamp = natives_dir.join(format!(".barium-natives-{}", profile.mc_version));
+    if !native_archives.is_empty() && (!fast_verify || !natives_stamp.exists()) {
+        emit_stage(62, "Native kütüphaneler çıkartılıyor...");
+        let archives_owned = native_archives;
+        let natives_dir_owned = natives_dir.clone();
+        let stamp_owned = natives_stamp;
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            for archive in archives_owned {
+                if archive.exists() {
+                    extract_natives_archive(&archive, &natives_dir_owned)?;
+                }
+            }
+            let _ = std::fs::write(&stamp_owned, b"ok");
+            Ok(())
+        })
+        .await
+        .map_err(|e| LauncherError::Process(format!("Native çıkartma görevi hatası: {e}")))??;
     }
+
+    check_cancel()?;
 
     // 3. Asset Index ve nesneleri
     let asset_index_id = if let Some(asset_ref) = &meta.asset_index {
         let idx_path = assets_dir.join("indexes").join(format!("{}.json", asset_ref.id));
-        crate::core::downloader::download_verified_file(
-            &state.http,
-            &DownloadTask {
-                url: asset_ref.url.clone(),
-                destination: idx_path.clone(),
-                expected_hash: Some(asset_ref.sha1.clone()),
-                algo: HashAlgo::Sha1,
-            },
-        )
-        .await?;
+        let dl_task = DownloadTask {
+            url: asset_ref.url.clone(),
+            destination: idx_path.clone(),
+            expected_hash: Some(asset_ref.sha1.clone()),
+            algo: HashAlgo::Sha1,
+        };
+        if fast_verify {
+            download_verified_file_fast(&state.http, &dl_task).await?;
+        } else {
+            crate::core::downloader::download_verified_file(&state.http, &dl_task).await?;
+        }
 
         let raw_idx = tokio::fs::read(&idx_path).await?;
         let parsed: AssetIndexFile = serde_json::from_slice(&raw_idx)?;
@@ -694,9 +843,9 @@ async fn launch_instance(
             })
             .collect();
 
-        emit_stage(68, "Oyun varlıkları (ses/doku) doğrulanıyor...");
+        emit_stage(68, if fast_verify { "Oyun varlıkları kontrol ediliyor..." } else { "Oyun varlıkları doğrulanıyor..." });
         let app_assets = app.clone();
-        download_batch(state.http.clone(), asset_tasks, 24, move |done, total| {
+        download_batch_with_cancel(state.http.clone(), asset_tasks, 28, fast_verify, Some(cancel.clone()), move |done, total| {
             let pct = 68 + ((done as f32 / total as f32) * 24.0) as u8;
             let _ = app_assets.emit(
                 "launch-progress",
@@ -709,7 +858,19 @@ async fn launch_instance(
         profile.mc_version.clone()
     };
 
-    // Apply per-profile overrides when set
+    check_cancel()?;
+
+    // Barium Client düşük RAM ayarlarını otomatik uygula
+    let client_cfg_path = game_dir.join("barium-client.json");
+    if client_cfg_path.exists() {
+        if let Ok(cfg) = ClientProfile::load(&client_cfg_path).await {
+            if cfg.auto_apply_on_launch {
+                let _ = cfg.apply_to_options_txt(&game_dir).await;
+            }
+        }
+    }
+
+    // Profile özel geçersiz kılmalar
     let max_ram = profile.custom_ram_mb.unwrap_or(req.max_ram_mb);
     let min_ram = profile.custom_min_ram_mb.unwrap_or(req.min_ram_mb).min(max_ram);
     let width = profile.custom_width.unwrap_or(req.width);
@@ -720,7 +881,7 @@ async fn launch_instance(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&req.extra_args);
 
-    // 4. Kimlik token + Ely.by authlib-injector
+    emit_stage(94, "JVM ve güvenlik ayarları hazırlanıyor...");
     let mut jvm_args = vec![
         format!("-Djava.library.path={}", natives_dir.to_string_lossy()),
         "-Dminecraft.launcher.brand=barium-launcher".to_string(),
@@ -732,7 +893,7 @@ async fn launch_instance(
         AuthProvider::Offline => "0".to_string(),
         AuthProvider::ElyBy => {
             if req.use_authlib_injector {
-                emit_stage(94, "authlib-injector doğrulanıyor...");
+                emit_stage(95, "authlib-injector doğrulanıyor...");
                 let jar = elyby::ensure_authlib_injector(&state.http, &state.runtimes_dir()).await?;
                 jvm_args.extend(elyby::injector_jvm_args(&jar));
             }
@@ -749,7 +910,6 @@ async fn launch_instance(
         jvm_args.push(token.to_string());
     }
 
-    // 5. Classpath ve oyun argümanları
     jvm_args.push("-cp".to_string());
     jvm_args.push(join_classpath(&classpath_jars, &client_jar));
     jvm_args.push(meta.main_class);
@@ -781,7 +941,9 @@ async fn launch_instance(
     }
     jvm_args.extend(game_args);
 
-    emit_stage(98, "Minecraft süreci başlatılıyor...");
+    check_cancel()?;
+
+    emit_stage(98, "Minecraft başlatılıyor...");
     let stamp = chrono::Utc::now().format("%Y-%m-%d %H:%M").to_string();
     if let Some(p) = all_profiles.iter_mut().find(|p| p.id == req.profile_id) {
         p.last_played = stamp.clone();
@@ -795,9 +957,7 @@ async fn launch_instance(
     let rpc_enabled = req.discord_rpc_enabled.unwrap_or(true);
     let rpc_name = profile.name.clone();
     let rpc_loader = profile.loader.clone();
-    let rpc_version = profile
-        .mc_version
-        .clone();
+    let rpc_version = profile.mc_version.clone();
     state.discord.configure(rpc_enabled, req.discord_app_id).await;
 
     state
@@ -811,6 +971,7 @@ async fn launch_instance(
             jvm_args,
         )
         .await?;
+
     if rpc_enabled {
         state
             .discord
@@ -826,7 +987,9 @@ fn main() {
 
     let http = reqwest::Client::builder()
         .user_agent("BariumLauncher/1.0.0")
-        .pool_max_idle_per_host(6)
+        .pool_max_idle_per_host(8)
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(60))
         .build()
         .expect("HTTP istemcisi başlatılamadı");
 
@@ -856,6 +1019,11 @@ fn main() {
             delete_profile,
             open_profile_folder,
             open_data_folder,
+            list_profile_assets,
+            toggle_profile_file,
+            delete_profile_asset,
+            import_profile_file,
+            get_running_profiles,
             list_accounts,
             add_offline_account,
             login_elyby,

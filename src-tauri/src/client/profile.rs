@@ -22,6 +22,8 @@ pub struct ClientProfile {
     pub fov_effect_scale: f32,
     #[serde(default = "default_screen_effect")]
     pub screen_effect_scale: f32,
+    #[serde(default = "default_render_dist")]
+    pub render_distance: u8,
     #[serde(default = "default_sim_dist")]
     pub simulation_distance: u8,
     #[serde(default = "default_biome_blend")]
@@ -30,6 +32,10 @@ pub struct ClientProfile {
     pub max_fps: u32,
     #[serde(default = "default_true")]
     pub low_memory_mode: bool,
+    #[serde(default = "default_true")]
+    pub auto_apply_on_launch: bool,
+    #[serde(default)]
+    pub full_bright: bool,
     // Barium Client oyun içi HUD modülleri (Right Shift menüsü)
     #[serde(default = "default_true")]
     pub hud_enabled: bool,
@@ -47,6 +53,8 @@ pub struct ClientProfile {
     pub armor_hud: bool,
     #[serde(default)]
     pub biome_hud: bool,
+    #[serde(default)]
+    pub direction_hud: bool,
     #[serde(default = "default_true")]
     pub smooth_camera: bool,
     #[serde(default = "default_true")]
@@ -67,32 +75,36 @@ pub struct ClientProfile {
     pub hud_corner: String,
 }
 
-fn default_schema() -> u8 { 2 }
+fn default_schema() -> u8 { 3 }
 fn default_true() -> bool { true }
 fn default_fov_effect() -> f32 { 0.4 }
 fn default_screen_effect() -> f32 { 0.5 }
-fn default_sim_dist() -> u8 { 6 }
-fn default_biome_blend() -> u8 { 1 }
-fn default_max_fps() -> u32 { 140 }
+fn default_render_dist() -> u8 { 8 }
+fn default_sim_dist() -> u8 { 5 }
+fn default_biome_blend() -> u8 { 0 }
+fn default_max_fps() -> u32 { 160 }
 fn default_zoom_fov() -> u8 { 25 }
 fn default_hud_scale() -> f32 { 1.0 }
-fn default_hud_opacity() -> u8 { 70 }
+fn default_hud_opacity() -> u8 { 72 }
 fn default_accent_color() -> String { "#10B981".to_string() }
 fn default_corner() -> String { "top-left".to_string() }
 
 impl Default for ClientProfile {
     fn default() -> Self {
         Self {
-            schema_version: 2,
+            schema_version: 3,
             entity_shadows: false,
             smooth_lighting: true,
-            bob_view: true,
-            fov_effect_scale: 0.4,
-            screen_effect_scale: 0.5,
-            simulation_distance: 6,
-            biome_blend_radius: 1,
-            max_fps: 140,
+            bob_view: false,
+            fov_effect_scale: 0.25,
+            screen_effect_scale: 0.4,
+            render_distance: 8,
+            simulation_distance: 5,
+            biome_blend_radius: 0,
+            max_fps: 160,
             low_memory_mode: true,
+            auto_apply_on_launch: true,
+            full_bright: false,
             hud_enabled: true,
             fps_hud: true,
             coords_hud: true,
@@ -101,13 +113,14 @@ impl Default for ClientProfile {
             cps_hud: false,
             armor_hud: false,
             biome_hud: false,
+            direction_hud: false,
             smooth_camera: true,
             smooth_zoom: true,
             zoom_fov: 25,
             zoom_scrollable: true,
             minimal_hud: true,
             hud_scale: 1.0,
-            hud_opacity: 70,
+            hud_opacity: 72,
             accent_color: "#10B981".to_string(),
             hud_corner: "top-left".to_string(),
         }
@@ -134,7 +147,7 @@ impl ClientProfile {
         Ok(())
     }
 
-    /// Mevcut tuş atamalarını bozmadan Minecraft options.txt dosyasına düşük RAM ve performans ayarlarını yazar.
+    /// Mevcut tuş atamalarını bozmadan Minecraft options.txt dosyasına düşük RAM ve hız ayarlarını yazar.
     pub async fn apply_to_options_txt(&self, game_dir: &Path) -> Result<()> {
         tokio::fs::create_dir_all(game_dir).await?;
         let options_path = game_dir.join("options.txt");
@@ -155,10 +168,14 @@ impl ClientProfile {
         map.insert("bobView".into(), self.bob_view.to_string());
         map.insert("fovEffectScale".into(), format!("{:.2}", self.fov_effect_scale));
         map.insert("screenEffectScale".into(), format!("{:.2}", self.screen_effect_scale));
-        map.insert("simulationDistance".into(), self.simulation_distance.to_string());
-        map.insert("biomeBlendRadius".into(), self.biome_blend_radius.to_string());
+        map.insert("renderDistance".into(), self.render_distance.clamp(2, 24).to_string());
+        map.insert("simulationDistance".into(), self.simulation_distance.clamp(5, 16).to_string());
+        map.insert("biomeBlendRadius".into(), self.biome_blend_radius.min(7).to_string());
         map.insert("maxFps".into(), self.max_fps.to_string());
         map.insert("pauseOnLostFocus".into(), "false".into());
+        if self.full_bright {
+            map.insert("gamma".into(), "15.0".into());
+        }
 
         if self.low_memory_mode {
             // Bellek kullanımını (GPU + JVM chunk/doku önbelleği) minimuma indir
@@ -167,6 +184,8 @@ impl ClientProfile {
             map.insert("renderClouds".into(), "\"false\"".into());
             map.insert("mipmapLevels".into(), "0".into());
             map.insert("entityDistanceScaling".into(), "0.5".into());
+            map.insert("prioritizeChunkUpdates".into(), "0".into());
+            map.insert("onboardAccessibility".into(), "false".into());
         }
 
         let out = map
@@ -181,7 +200,7 @@ impl ClientProfile {
     }
 }
 
-/// Açık kaynak performans mod paketini (Sodium, Lithium, FerriteCore, ImmediatelyFast, Iris)
+/// Açık kaynak performans mod paketini (FerriteCore, Lithium, Sodium, ImmediatelyFast, EntityCulling)
 /// doğrudan Modrinth v2 API üzerinden profile kurar.
 pub async fn install_performance_bundle(
     modrinth: &ModrinthClient,

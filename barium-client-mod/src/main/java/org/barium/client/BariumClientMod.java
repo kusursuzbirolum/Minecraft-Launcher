@@ -17,6 +17,9 @@ public final class BariumClientMod implements ClientModInitializer {
     public static KeyBinding menuKey;
     public static KeyBinding zoomKey;
     public static KeyBinding toggleHudKey;
+    public static KeyBinding fullBrightKey;
+
+    private static double previousGamma = 1.0;
 
     @Override
     public void onInitializeClient() {
@@ -43,6 +46,13 @@ public final class BariumClientMod implements ClientModInitializer {
                 "category.bariumclient"
         ));
 
+        fullBrightKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.bariumclient.fullbright",
+                InputUtil.Type.KEYSYM,
+                GLFW.GLFW_KEY_G,
+                "category.bariumclient"
+        ));
+
         HudRenderCallback.EVENT.register(BariumHudRenderer::render);
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
@@ -55,6 +65,27 @@ public final class BariumClientMod implements ClientModInitializer {
                 config.hudEnabled = !config.hudEnabled;
                 config.save();
             }
+            while (fullBrightKey.wasPressed()) {
+                config.fullBright = !config.fullBright;
+                applyGamma(client, config.fullBright);
+                config.save();
+            }
+            if (client.options != null) {
+                if (config.fullBright && client.options.getGamma().getValue() < 10.0) {
+                    previousGamma = client.options.getGamma().getValue();
+                    client.options.getGamma().setValue(15.0);
+                }
+            }
         });
+    }
+
+    private static void applyGamma(net.minecraft.client.MinecraftClient client, boolean enabled) {
+        if (client.options == null) return;
+        if (enabled) {
+            previousGamma = Math.min(1.0, client.options.getGamma().getValue());
+            client.options.getGamma().setValue(15.0);
+        } else {
+            client.options.getGamma().setValue(previousGamma);
+        }
     }
 }

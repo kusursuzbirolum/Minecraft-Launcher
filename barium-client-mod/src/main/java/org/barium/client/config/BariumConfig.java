@@ -18,16 +18,19 @@ public final class BariumConfig {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final String FILE_NAME = "barium-client.json";
 
-    public int schemaVersion = 2;
+    public int schemaVersion = 3;
     public boolean entityShadows = false;
     public boolean smoothLighting = true;
-    public boolean bobView = true;
-    public float fovEffectScale = 0.4f;
-    public float screenEffectScale = 0.5f;
-    public int simulationDistance = 6;
-    public int biomeBlendRadius = 1;
-    public int maxFps = 140;
+    public boolean bobView = false;
+    public float fovEffectScale = 0.25f;
+    public float screenEffectScale = 0.4f;
+    public int renderDistance = 8;
+    public int simulationDistance = 5;
+    public int biomeBlendRadius = 0;
+    public int maxFps = 160;
     public boolean lowMemoryMode = true;
+    public boolean autoApplyOnLaunch = true;
+    public boolean fullBright = false;
 
     public boolean hudEnabled = true;
     public boolean fpsHud = true;
@@ -37,6 +40,7 @@ public final class BariumConfig {
     public boolean cpsHud = false;
     public boolean armorHud = false;
     public boolean biomeHud = false;
+    public boolean directionHud = false;
 
     public boolean smoothCamera = true;
     public boolean smoothZoom = true;
@@ -44,7 +48,7 @@ public final class BariumConfig {
     public boolean zoomScrollable = true;
     public boolean minimalHud = true;
     public float hudScale = 1.0f;
-    public int hudOpacity = 70;
+    public int hudOpacity = 72;
     public String accentColor = "#10B981";
     public String hudCorner = "top-left";
 

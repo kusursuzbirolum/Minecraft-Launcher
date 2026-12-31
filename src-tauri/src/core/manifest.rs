@@ -318,6 +318,21 @@ impl ManifestService {
         let cache_file = self.cache_dir.join("version_manifest_v2.json");
         tokio::fs::create_dir_all(&self.cache_dir).await?;
 
+        // 12 saatlik taze önbellek varsa ağ beklemeden hemen dön
+        if let Ok(meta) = std::fs::metadata(&cache_file) {
+            if let Ok(modified) = meta.modified() {
+                if let Ok(age) = modified.elapsed() {
+                    if age.as_secs() < 60 * 60 * 12 {
+                        if let Ok(cached) = tokio::fs::read(&cache_file).await {
+                            if let Ok(parsed) = serde_json::from_slice::<VersionManifest>(&cached) {
+                                return Ok(parsed);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         match self.http.get(MOJANG_MANIFEST_V2).send().await {
             Ok(resp) if resp.status().is_success() => {
                 let bytes = resp.bytes().await?;
@@ -335,6 +350,17 @@ impl ManifestService {
 
     pub async fn fetch_vanilla_meta(&self, version_id: &str) -> Result<VersionMeta> {
         let cache_file = self.cache_dir.join(format!("vanilla-{version_id}.json"));
+        tokio::fs::create_dir_all(&self.cache_dir).await?;
+
+        // Sürüm meta verisi değişmez — önbellekte varsa anında dön
+        if cache_file.exists() {
+            if let Ok(cached) = tokio::fs::read(&cache_file).await {
+                if let Ok(parsed) = serde_json::from_slice::<VersionMeta>(&cached) {
+                    return Ok(parsed);
+                }
+            }
+        }
+
         let manifest = self.fetch_remote_manifest().await?;
 
         let summary = manifest
@@ -358,7 +384,7 @@ impl ManifestService {
         }
     }
 
-    /// Vanilla + seçili modloader (fabric / quilt / neoforge / forge) meta verisini birleştirir.
+    /// Vanilla + seçili modloader (fabric / quilt / neoforge / forge) meta verisini önbellekli birleştirir.
     pub async fn resolve_merged_meta(
         &self,
         mc_version: &str,
@@ -373,52 +399,83 @@ impl ManifestService {
                     Some(v) => v.to_string(),
                     None => self.fetch_latest_fabric_loader(mc_version).await?,
                 };
-                let url = format!(
-                    "https://meta.fabricmc.net/v2/versions/loader/{mc_version}/{lv}/profile/json"
-                );
-                let child: VersionMeta = self
-                    .http
-                    .get(url)
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json()
-                    .await?;
-                Some(child)
+                let cache_file = self.cache_dir.join(format!("fabric-{mc_version}-{lv}.json"));
+                let cached = tokio::fs::read(&cache_file)
+                    .await
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<VersionMeta>(&b).ok());
+                if let Some(parsed) = cached {
+                    Some(parsed)
+                } else {
+                    let url = format!(
+                        "https://meta.fabricmc.net/v2/versions/loader/{mc_version}/{lv}/profile/json"
+                    );
+                    let bytes = self
+                        .http
+                        .get(url)
+                        .send()
+                        .await?
+                        .error_for_status()?
+                        .bytes()
+                        .await?;
+                    let _ = tokio::fs::write(&cache_file, &bytes).await;
+                    Some(serde_json::from_slice::<VersionMeta>(&bytes)?)
+                }
             }
             "quilt" => {
                 let lv = match loader_version.filter(|s| !s.is_empty() && *s != "latest") {
                     Some(v) => v.to_string(),
                     None => self.fetch_latest_quilt_loader(mc_version).await?,
                 };
-                let url = format!(
-                    "https://meta.quiltmc.org/v3/versions/loader/{mc_version}/{lv}/profile/json"
-                );
-                let child: VersionMeta = self
-                    .http
-                    .get(url)
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json()
-                    .await?;
-                Some(child)
+                let cache_file = self.cache_dir.join(format!("quilt-{mc_version}-{lv}.json"));
+                let cached = tokio::fs::read(&cache_file)
+                    .await
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<VersionMeta>(&b).ok());
+                if let Some(parsed) = cached {
+                    Some(parsed)
+                } else {
+                    let url = format!(
+                        "https://meta.quiltmc.org/v3/versions/loader/{mc_version}/{lv}/profile/json"
+                    );
+                    let bytes = self
+                        .http
+                        .get(url)
+                        .send()
+                        .await?
+                        .error_for_status()?
+                        .bytes()
+                        .await?;
+                    let _ = tokio::fs::write(&cache_file, &bytes).await;
+                    Some(serde_json::from_slice::<VersionMeta>(&bytes)?)
+                }
             }
             "neoforge" => {
                 let lv = match loader_version.filter(|s| !s.is_empty() && *s != "latest") {
                     Some(v) => v.to_string(),
                     None => self.fetch_latest_neoforge_loader(mc_version).await?,
                 };
-                let url = format!(
-                    "https://maven.neoforged.net/releases/net/neoforged/neoforge/{lv}/neoforge-{lv}-version.json"
-                );
-                let resp = self.http.get(&url).send().await?;
-                if resp.status().is_success() {
-                    Some(resp.json::<VersionMeta>().await?)
+                let cache_file = self.cache_dir.join(format!("neoforge-{mc_version}-{lv}.json"));
+                let cached = tokio::fs::read(&cache_file)
+                    .await
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<VersionMeta>(&b).ok());
+                if let Some(parsed) = cached {
+                    Some(parsed)
                 } else {
-                    return Err(LauncherError::UnsupportedVersion(format!(
-                        "NeoForge {lv} ({mc_version}) profil JSON dosyası bulunamadı. Installer profili gerektirir."
-                    )));
+                    let url = format!(
+                        "https://maven.neoforged.net/releases/net/neoforged/neoforge/{lv}/neoforge-{lv}-version.json"
+                    );
+                    let resp = self.http.get(&url).send().await?;
+                    if resp.status().is_success() {
+                        let bytes = resp.bytes().await?;
+                        let _ = tokio::fs::write(&cache_file, &bytes).await;
+                        Some(serde_json::from_slice::<VersionMeta>(&bytes)?)
+                    } else {
+                        return Err(LauncherError::UnsupportedVersion(format!(
+                            "NeoForge {lv} ({mc_version}) profil JSON dosyası bulunamadı. Installer profili gerektirir."
+                        )));
+                    }
                 }
             }
             "forge" => {

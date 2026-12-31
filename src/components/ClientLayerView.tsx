@@ -31,13 +31,15 @@ export function ClientLayerView({
   const [status, setStatus] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const profileId = activeProfile?.id ?? '';
+
   useEffect(() => {
-    if (!inTauri || !activeProfile) return;
+    if (!inTauri || !profileId) return;
     void tauriApi
-      .loadClientProfile(activeProfile.id)
+      .loadClientProfile(profileId)
       .then((loaded) => setConfig({ ...DEFAULT_CLIENT_PROFILE, ...loaded }))
       .catch(() => setConfig(DEFAULT_CLIENT_PROFILE));
-  }, [inTauri, activeProfile]);
+  }, [inTauri, profileId]);
 
   const handleSaveAndApply = async () => {
     if (!inTauri || !activeProfile) return;
@@ -216,6 +218,17 @@ export function ClientLayerView({
                     }}
                   >
                     8 | 4 CPS
+                  </div>
+                )}
+                {config.directionHud && (
+                  <div
+                    className="rounded-[2px] px-2.5 py-1 font-mono text-xs font-medium text-[#F1F5F9]"
+                    style={{
+                      backgroundColor: panelBg,
+                      boxShadow: `inset 2px 0 0 ${config.accentColor}`,
+                    }}
+                  >
+                    K (North)
                   </div>
                 )}
                 {config.biomeHud && (
@@ -442,6 +455,24 @@ export function ClientLayerView({
             checked={config.armorHud && config.biomeHud}
             onChange={(v) => setConfig((c) => ({ ...c, armorHud: v, biomeHud: v }))}
           />
+          <ToggleRow
+            label="Yön / Pusula Göstergesi"
+            desc="Baktığın yönü (K, G, D, B) sıfır ek bellek yüküyle gösterir."
+            checked={config.directionHud}
+            onChange={(v) => setConfig((c) => ({ ...c, directionHud: v }))}
+          />
+          <ToggleRow
+            label="Gece Görüşü (FullBright · G)"
+            desc="Karanlık mağaralarda ek ışık modu olmadan tam parlaklık sağlar."
+            checked={config.fullBright}
+            onChange={(v) => setConfig((c) => ({ ...c, fullBright: v }))}
+          />
+          <ToggleRow
+            label="Açılışta Otomatik Uygula"
+            desc="Her oyun açılışında bu düşük RAM ve hız ayarlarını options.txt dosyasına yazar."
+            checked={config.autoApplyOnLaunch}
+            onChange={(v) => setConfig((c) => ({ ...c, autoApplyOnLaunch: v }))}
+          />
         </div>
       </div>
 
@@ -473,6 +504,24 @@ export function ClientLayerView({
             step={10}
             value={config.maxFps}
             onChange={(e) => setConfig((c) => ({ ...c, maxFps: Number(e.target.value) }))}
+            className="mt-2 w-full accent-[#10B981]"
+          />
+        </div>
+
+        <div>
+          <div className="flex justify-between text-xs text-[#CBD5E1]">
+            <span>Görüş Mesafesi (Render Distance)</span>
+            <span className="font-mono tabular-nums">{config.renderDistance} chunk</span>
+          </div>
+          <input
+            type="range"
+            min={2}
+            max={24}
+            step={1}
+            value={config.renderDistance}
+            onChange={(e) =>
+              setConfig((c) => ({ ...c, renderDistance: Number(e.target.value) }))
+            }
             className="mt-2 w-full accent-[#10B981]"
           />
         </div>

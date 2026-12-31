@@ -19,7 +19,7 @@ import {
 import { Sidebar } from './components/Sidebar';
 import { LauncherView } from './components/LauncherView';
 import { ProfilesView } from './components/ProfilesView';
-import { ModsView } from './components/ModsView';
+import { AssetSection, ModsView } from './components/ModsView';
 import { ClientLayerView } from './components/ClientLayerView';
 import { SettingsView } from './components/SettingsView';
 import { ProfileEditorModal } from './components/ProfileEditorModal';
@@ -76,6 +76,9 @@ export default function App() {
   const [launchState, setLaunchState] = useState<'idle' | 'preparing' | 'running'>('idle');
   const [launchProgress, setLaunchProgress] = useState(0);
   const [launchStageLabel, setLaunchStageLabel] = useState('');
+  const [launchError, setLaunchError] = useState<string | null>(null);
+  const [modsInitialTab, setModsInitialTab] = useState<'discover' | 'installed'>('discover');
+  const [modsInitialSection, setModsInitialSection] = useState<AssetSection>('mod');
   const [logs, setLogs] = useState<LaunchLogEntry[]>([]);
 
   const appendLog = useCallback((level: LaunchLogEntry['level'], message: string) => {
@@ -131,6 +134,13 @@ export default function App() {
       .catch(() => {});
 
     void tauriApi
+      .getRunningProfiles()
+      .then((running) => {
+        if (running.length > 0) setLaunchState('running');
+      })
+      .catch(() => {});
+
+    void tauriApi
       .listAccounts()
       .then((list) => {
         setAccounts(list);
@@ -143,33 +153,71 @@ export default function App() {
       .then(setVersions)
       .catch((err) => appendLog('warn', `Sürüm listesi alınamadı: ${String(err)}`));
 
+    let disposed = false;
     const unlistenFns: Array<() => void> = [];
+    const register = (p: Promise<() => void>) => {
+      void p.then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlistenFns.push(fn);
+        }
+      });
+    };
 
-    void listenTauriEvent<{ percent: number; message: string }>('launch-progress', (p) => {
-      setLaunchProgress(p.percent);
-      setLaunchStageLabel(p.message);
-      appendLog('info', `[${p.percent}%] ${p.message}`);
-    }).then((fn) => unlistenFns.push(fn));
+    register(
+      listenTauriEvent<{ percent: number; message: string }>('launch-progress', (p) => {
+        setLaunchProgress(p.percent);
+        setLaunchStageLabel(p.message);
+        appendLog('info', `[${p.percent}%] ${p.message}`);
+      }),
+    );
 
-    void listenTauriEvent<{ level: string; line: string }>('game-log', (p) => {
-      appendLog(p.level === 'warn' ? 'warn' : 'info', p.line);
-    }).then((fn) => unlistenFns.push(fn));
-
-    void listenTauriEvent<{ state: string; exitCode?: number }>('game-state', (p) => {
-      if (p.state === 'running') {
-        setLaunchState('running');
-      } else {
-        setLaunchState('idle');
-        setLaunchProgress(0);
-        setLaunchStageLabel('');
+    register(
+      listenTauriEvent<{ level: string; line: string }>('game-log', (p) => {
         appendLog(
-          'info',
-          `Oyun kapandı${typeof p.exitCode === 'number' ? ` (kod: ${p.exitCode})` : ''}.`,
+          p.level === 'error' ? 'error' : p.level === 'warn' ? 'warn' : 'info',
+          p.line,
         );
-      }
-    }).then((fn) => unlistenFns.push(fn));
+      }),
+    );
+
+    register(
+      listenTauriEvent<{ state: string; exitCode?: number; error?: string | null }>(
+        'game-state',
+        (p) => {
+          if (p.state === 'preparing') {
+            setLaunchState('preparing');
+            setLaunchError(null);
+          } else if (p.state === 'running') {
+            setLaunchState('running');
+            setLaunchProgress(100);
+            setLaunchStageLabel('Minecraft çalışıyor');
+            setLaunchError(null);
+          } else if (p.state === 'failed') {
+            setLaunchState('idle');
+            setLaunchProgress(0);
+            setLaunchStageLabel('');
+            const msg =
+              p.error ||
+              `Oyun beklenmedik şekilde kapandı${typeof p.exitCode === 'number' ? ` (kod: ${p.exitCode})` : ''}.`;
+            setLaunchError(msg);
+            appendLog('error', msg);
+          } else {
+            setLaunchState('idle');
+            setLaunchProgress(0);
+            setLaunchStageLabel('');
+            appendLog(
+              'info',
+              `Oyun kapandı${typeof p.exitCode === 'number' ? ` (kod: ${p.exitCode})` : ''}.`,
+            );
+          }
+        },
+      ),
+    );
 
     return () => {
+      disposed = true;
       for (const fn of unlistenFns) {
         fn();
       }
@@ -244,7 +292,7 @@ export default function App() {
     });
   };
 
-  const handleLaunchProfile = (targetProfileId?: string) => {
+  const handleLaunchProfile = (targetProfileId?: string, verifyFiles = false) => {
     const profileToRun =
       profiles.find((p) => p.id === (targetProfileId ?? activeProfile?.id)) ?? activeProfile;
     if (!inTauri || !profileToRun || !activeAccount) return;
@@ -260,34 +308,50 @@ export default function App() {
 
     setActiveProfileId(profileToRun.id);
     setActiveRoute('launcher');
+    setLaunchError(null);
     setLaunchState('preparing');
-    setLaunchProgress(2);
-    setLaunchStageLabel('Hazırlanıyor...');
+    setLaunchProgress(5);
+    setLaunchStageLabel('Profil ve hesap doğrulanıyor...');
     void tauriApi
       .launchInstance({
         profileId: profileToRun.id,
         accountId: activeAccount.id,
         jvm: jvmConfig,
+        verifyFiles,
       })
       .then(() => {
         void reloadProfiles();
       })
       .catch((err) => {
+        const msg = String(err);
         setLaunchState('idle');
         setLaunchProgress(0);
         setLaunchStageLabel('');
-        appendLog('error', `Başlatma hatası: ${String(err)}`);
+        if (!msg.includes('iptal edildi')) {
+          setLaunchError(msg);
+          appendLog('error', `Başlatma hatası: ${msg}`);
+        } else {
+          appendLog('info', 'Başlatma iptal edildi.');
+        }
       });
   };
 
   const handleStop = () => {
     if (!inTauri || !activeProfile) return;
-    void tauriApi.stopInstance(activeProfile.id).catch((err) => {
-      appendLog('error', `Durdurma hatası: ${String(err)}`);
-    });
-    setLaunchState('idle');
-    setLaunchProgress(0);
-    setLaunchStageLabel('');
+    setLaunchStageLabel('Durduruluyor...');
+    void tauriApi
+      .stopInstance(activeProfile.id)
+      .then(() => {
+        setLaunchState('idle');
+        setLaunchProgress(0);
+        setLaunchStageLabel('');
+      })
+      .catch((err) => {
+        appendLog('error', `Durdurma hatası: ${String(err)}`);
+        setLaunchState('idle');
+        setLaunchProgress(0);
+        setLaunchStageLabel('');
+      });
   };
 
   const handleAccountsChanged = (next: AccountMeta[]) => {
@@ -354,18 +418,24 @@ export default function App() {
               launchState={launchState}
               launchProgress={launchProgress}
               launchStageLabel={launchStageLabel}
+              launchError={launchError}
               logs={logs}
               onSelectProfile={setActiveProfileId}
               onSelectAccount={setActiveAccountId}
               onOpenCreateProfile={openCreateModal}
               onOpenEditProfile={openEditModal}
               onOpenProfilesPage={() => setActiveRoute('profiles')}
-              onOpenMods={() => setActiveRoute('mods')}
+              onOpenMods={(section, tab) => {
+                setModsInitialSection(section ?? 'mod');
+                setModsInitialTab(tab ?? 'discover');
+                setActiveRoute('mods');
+              }}
               onOpenSettings={() => setActiveRoute('settings')}
               onOpenFolder={handleOpenFolder}
-              onLaunch={() => handleLaunchProfile()}
+              onLaunch={(verify) => handleLaunchProfile(undefined, verify)}
               onStop={handleStop}
               onClearLogs={() => setLogs([])}
+              onDismissError={() => setLaunchError(null)}
             />
           )}
 
@@ -380,6 +450,8 @@ export default function App() {
               onOpenEdit={openEditModal}
               onOpenMods={(id) => {
                 setActiveProfileId(id);
+                setModsInitialSection('mod');
+                setModsInitialTab('installed');
                 setActiveRoute('mods');
               }}
               onOpenFolder={(id) => handleOpenFolder(id)}
@@ -393,6 +465,8 @@ export default function App() {
               inTauri={inTauri}
               profiles={profiles}
               activeProfile={activeProfile}
+              initialTab={modsInitialTab}
+              initialAssetSection={modsInitialSection}
               onSelectProfile={setActiveProfileId}
               onOpenCreateProfile={openCreateModal}
               onOpenFolder={handleOpenFolder}

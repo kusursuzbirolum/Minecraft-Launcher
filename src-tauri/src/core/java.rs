@@ -1,4 +1,4 @@
-use crate::core::downloader::{download_verified_file, DownloadTask, HashAlgo};
+use crate::core::downloader::{download_verified_file_fast, DownloadTask, HashAlgo};
 use crate::error::{LauncherError, Result};
 use reqwest::Client;
 use std::fs::File;
@@ -40,13 +40,22 @@ pub fn find_installed_java(required_major: u8, runtimes_dir: &Path) -> Option<Pa
 }
 
 /// Sistemde uygun Java yoksa Adoptium API üzerinden indirip önbelleğe çıkartır.
-pub async fn ensure_java_runtime(
+pub async fn ensure_java_runtime<F>(
     http: &Client,
     required_major: u8,
     runtimes_dir: &Path,
-) -> Result<PathBuf> {
-    if let Some(existing) = find_installed_java(required_major, runtimes_dir) {
-        return Ok(existing);
+    on_status: F,
+) -> Result<PathBuf>
+where
+    F: Fn(&str) + Send + Sync,
+{
+    let rd = runtimes_dir.to_path_buf();
+    let existing = tokio::task::spawn_blocking(move || find_installed_java(required_major, &rd))
+        .await
+        .map_err(|e| LauncherError::Process(format!("Java arama hatası: {e}")))?;
+
+    if let Some(path) = existing {
+        return Ok(path);
     }
 
     let os = if cfg!(target_os = "windows") {
@@ -62,6 +71,7 @@ pub async fn ensure_java_runtime(
         "x64"
     };
 
+    on_status(&format!("Java {required_major} indiriliyor (Adoptium)..."));
     let url = format!(
         "https://api.adoptium.net/v3/binary/latest/{required_major}/ga/{os}/{arch}/jre/hotspot/normal/eclipse"
     );
@@ -69,7 +79,7 @@ pub async fn ensure_java_runtime(
     let extract_dir = runtimes_dir.join(format!("java-{required_major}"));
 
     tokio::fs::create_dir_all(runtimes_dir).await?;
-    download_verified_file(
+    download_verified_file_fast(
         http,
         &DownloadTask {
             url,
@@ -80,6 +90,7 @@ pub async fn ensure_java_runtime(
     )
     .await?;
 
+    on_status(&format!("Java {required_major} çıkartılıyor..."));
     let arch_clone = archive_path.clone();
     let ext_clone = extract_dir.clone();
     tokio::task::spawn_blocking(move || extract_zip_preserving_dirs(&arch_clone, &ext_clone))
@@ -88,12 +99,23 @@ pub async fn ensure_java_runtime(
 
     let _ = tokio::fs::remove_file(&archive_path).await;
 
-    find_installed_java(required_major, runtimes_dir)
+    let rd2 = runtimes_dir.to_path_buf();
+    tokio::task::spawn_blocking(move || find_installed_java(required_major, &rd2))
+        .await
+        .map_err(|e| LauncherError::Process(format!("Java doğrulama hatası: {e}")))?
         .ok_or(LauncherError::JavaNotFound(required_major))
 }
 
 fn matches_major(java_cli: &Path, required_major: u8) -> bool {
-    let Ok(output) = Command::new(java_cli).arg("-version").output() else {
+    let mut cmd = Command::new(java_cli);
+    cmd.arg("-version");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let Ok(output) = cmd.output() else {
         return false;
     };
     let text = format!(
@@ -101,7 +123,9 @@ fn matches_major(java_cli: &Path, required_major: u8) -> bool {
         String::from_utf8_lossy(&output.stderr),
         String::from_utf8_lossy(&output.stdout)
     );
-    parse_java_major(&text).map(|v| v == required_major || (required_major >= 21 && v >= required_major)).unwrap_or(false)
+    parse_java_major(&text)
+        .map(|v| v == required_major || (required_major >= 21 && v >= required_major))
+        .unwrap_or(false)
 }
 
 pub fn parse_java_major(version_output: &str) -> Option<u8> {

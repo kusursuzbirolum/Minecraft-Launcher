@@ -121,6 +121,19 @@ export interface ProfileContentLock {
   entries: Record<string, InstalledContentEntry>;
 }
 
+export interface ProfileAsset {
+  name: string;
+  displayName: string;
+  kind: 'mod' | 'resourcepack' | 'shaderpack' | 'datapack' | 'world';
+  isDir: boolean;
+  sizeBytes: number;
+  modifiedTs: number;
+  enabled: boolean;
+  trackedProjectId?: string | null;
+  versionNumber?: string | null;
+  iconUrl?: string | null;
+}
+
 export interface ClientProfile {
   schemaVersion: number;
   entityShadows: boolean;
@@ -128,10 +141,13 @@ export interface ClientProfile {
   bobView: boolean;
   fovEffectScale: number;
   screenEffectScale: number;
+  renderDistance: number;
   simulationDistance: number;
   biomeBlendRadius: number;
   maxFps: number;
   lowMemoryMode: boolean;
+  autoApplyOnLaunch: boolean;
+  fullBright: boolean;
   hudEnabled: boolean;
   fpsHud: boolean;
   coordsHud: boolean;
@@ -140,6 +156,7 @@ export interface ClientProfile {
   cpsHud: boolean;
   armorHud: boolean;
   biomeHud: boolean;
+  directionHud: boolean;
   smoothCamera: boolean;
   smoothZoom: boolean;
   zoomFov: number;
