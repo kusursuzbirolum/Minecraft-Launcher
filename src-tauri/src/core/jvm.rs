@@ -112,7 +112,8 @@ impl ProcessManager {
             .collect();
 
         if let Some((pid_key, os_pid)) = active_pids.first() {
-            let ram = tokio::task::spawn_blocking(move || get_process_ram_mb(os_pid))
+            let pid_num = *os_pid;
+            let ram = tokio::task::spawn_blocking(move || get_process_ram_mb(pid_num))
                 .await
                 .ok()
                 .flatten();
