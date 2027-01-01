@@ -24,7 +24,8 @@ import { ClientLayerView } from './components/ClientLayerView';
 import { SettingsView } from './components/SettingsView';
 import { ProfileEditorModal } from './components/ProfileEditorModal';
 
-const JVM_STORAGE_KEY = 'barium-jvm-prefs-v1';
+const JVM_STORAGE_KEY = 'barium-jvm-prefs-v2';
+const LEGACY_JVM_STORAGE_KEY = 'barium-jvm-prefs-v1';
 const ACTIVE_PROFILE_KEY = 'barium-active-profile-v1';
 
 function loadJvmPrefs(): JvmConfig {
@@ -32,6 +33,17 @@ function loadJvmPrefs(): JvmConfig {
     const raw = localStorage.getItem(JVM_STORAGE_KEY);
     if (raw) {
       return { ...DEFAULT_JVM_CONFIG, ...(JSON.parse(raw) as Partial<JvmConfig>) };
+    }
+    const legacy = localStorage.getItem(LEGACY_JVM_STORAGE_KEY);
+    if (legacy) {
+      const old = JSON.parse(legacy) as Partial<JvmConfig>;
+      return {
+        ...DEFAULT_JVM_CONFIG,
+        useAuthlibInjector: old.useAuthlibInjector ?? DEFAULT_JVM_CONFIG.useAuthlibInjector,
+        azureClientId: old.azureClientId ?? DEFAULT_JVM_CONFIG.azureClientId,
+        discordRpcEnabled: old.discordRpcEnabled ?? DEFAULT_JVM_CONFIG.discordRpcEnabled,
+        discordAppId: old.discordAppId ?? DEFAULT_JVM_CONFIG.discordAppId,
+      };
     }
   } catch {
     // Ignore storage parse error

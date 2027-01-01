@@ -40,6 +40,11 @@ export function ClientLayerView({
       .catch(() => setConfig(DEFAULT_CLIENT_PROFILE));
   }, [inTauri, profileId]);
 
+  const effectiveHeapMb =
+    config.ramTargetMb <= 512
+      ? Math.min(320, Math.max(256, config.ramTargetMb))
+      : Math.max(320, config.ramTargetMb - 180);
+
   const handleSaveAndApply = async () => {
     if (!inTauri || !activeProfile) return;
     setBusy(true);
@@ -52,7 +57,7 @@ export function ClientLayerView({
       });
       setStatus({
         type: 'ok',
-        text: 'Saf Rust Barium ayarları (barium-client.json ve options.txt) kaydedilip uygulandı.',
+        text: `Kaydedildi: ${config.strict500Mode ? `Maks. ${config.ramTargetMb} MB kilidi aktif (${effectiveHeapMb} MB heap)` : 'Standart bellek modu'} ve options.txt uygulandı.`,
       });
     } catch (err) {
       setStatus({ type: 'error', text: String(err) });
@@ -126,10 +131,10 @@ export function ClientLayerView({
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <h1 className="font-display text-2xl font-semibold tracking-tight text-[#F1F5F9]">
-            Barium Client · Saf Rust
+            Barium Client · Maks. 500 MB
           </h1>
           <p className="mt-1 max-w-2xl text-sm text-[#94A3B8]">
-            Ek Java modu (.jar) olmadan doğrudan Rust ile çalışan Win32 bellek sıkıştırma, SerialGC ultra düşük RAM modu ve otomatik <span className="font-mono text-[#CBD5E1]">options.txt</span> optimizasyonu.
+            Ek Java modu olmadan çalışan saf Rust bellek motoru: <span className="font-mono text-[#CBD5E1]">320 MB heap + C1 JIT + 128M Metaspace + 64M Direct + 32M CodeCache + jemalloc kapalı + 5 sn Win32 sıkıştırma</span>.
           </p>
         </div>
 
@@ -144,42 +149,67 @@ export function ClientLayerView({
         </button>
       </div>
 
-      {/* Live Rust Memory Monitor */}
-      <section className="grid grid-cols-1 gap-4 rounded-xl border border-[#232E3D] bg-[#121820] p-5 md:grid-cols-12 md:items-center">
-        <div className="space-y-1.5 md:col-span-8">
-          <div className="flex flex-wrap items-center gap-3">
-            <h2 className="font-display text-base font-semibold text-[#F1F5F9]">
-              Rust Bellek Motoru (Win32 EmptyWorkingSet)
-            </h2>
-            {launchState === 'running' && typeof gameRamMb === 'number' && (
-              <span className="rounded bg-[#0B0F14] px-2.5 py-0.5 font-mono text-xs font-semibold text-[#10B981] tabular-nums">
-                Anlık RAM: {gameRamMb} MB
-              </span>
+      {/* Live Rust Memory Monitor & Target */}
+      <section className="space-y-5 rounded-xl border border-[#232E3D] bg-[#121820] p-5">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-12 md:items-center">
+          <div className="space-y-1.5 md:col-span-8">
+            <div className="flex flex-wrap items-center gap-3">
+              <h2 className="font-display text-base font-semibold text-[#F1F5F9]">
+                Rust Bellek Kilidi ve Win32 Trimmer
+              </h2>
+              {launchState === 'running' && typeof gameRamMb === 'number' && (
+                <span className="rounded bg-[#0B0F14] px-2.5 py-0.5 font-mono text-xs font-semibold text-[#10B981] tabular-nums">
+                  Anlık RAM: {gameRamMb} MB
+                </span>
+              )}
+            </div>
+            <p className="text-xs leading-relaxed text-[#94A3B8]">
+              Eski profillerde kayıtlı <span className="font-mono text-[#CBD5E1]">2048 MB</span> ayarı olsa bile <strong className="text-[#CBD5E1]">Maks. 500 MB Kilidi</strong> açıkken otomatik sıkıştırılır. Hedef toplam Görev Yöneticisi RAM&apos;idir (heap + native dahil).
+            </p>
+            {trimStatus && (
+              <p className="text-xs font-medium text-[#86EFAC]">{trimStatus}</p>
             )}
           </div>
-          <p className="text-xs leading-relaxed text-[#94A3B8]">
-            Barium&apos;un kendi arayüzü ve optimizasyon motoru tamamen Rust ile çalışır (ek Java modu yoktur). Minecraft&apos;ın kendisi Java tabanlı olduğu için SerialGC + 512 MB modu Vanilla/hafif oyunları minimumda tutar; 26.x veya 15+ modlu ağır kurulumlarda kararlılık için Ayarlar&apos;dan 768–1024 MB seçilebilir.
-          </p>
-          {trimStatus && (
-            <p className="text-xs font-medium text-[#86EFAC]">{trimStatus}</p>
-          )}
+
+          <div className="flex flex-col items-stretch gap-2 sm:items-end md:col-span-4">
+            <button
+              type="button"
+              disabled={!inTauri || launchState !== 'running'}
+              onClick={onTrimRam}
+              className="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-[#10B981]/50 bg-[#10B981]/15 px-4 py-2.5 text-xs font-semibold text-[#22C55E] transition-colors hover:bg-[#10B981]/25 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Sparkles className="h-4 w-4" />
+              <span>RAM&apos;i Şimdi Temizle</span>
+            </button>
+            <span className="text-[11px] text-[#64748B] sm:text-right">
+              Launcher&apos;ın kendi RAM&apos;i de oyun açılınca otomatik düşürülür.
+            </span>
+          </div>
         </div>
 
-        <div className="flex flex-col items-stretch gap-2 sm:items-end md:col-span-4">
-          <button
-            type="button"
-            disabled={!inTauri || launchState !== 'running'}
-            onClick={onTrimRam}
-            className="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-[#10B981]/50 bg-[#10B981]/15 px-4 py-2.5 text-xs font-semibold text-[#22C55E] transition-colors hover:bg-[#10B981]/25 disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <Sparkles className="h-4 w-4" />
-            <span>RAM&apos;i Şimdi Temizle</span>
-          </button>
-          <span className="text-[11px] text-[#64748B] sm:text-right">
-            {launchState === 'running'
-              ? 'Oyun çalışıyor — kullanılmayan bellek sayfaları boşaltılır.'
-              : 'Oyun açıkken anlık RAM ölçülür ve temizlenir.'}
-          </span>
+        {/* Target RAM Slider */}
+        <div className="border-t border-[#232E3D] pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="text-[#CBD5E1]">Toplam RAM Hedefi (Görev Yöneticisi)</span>
+            <span className="font-mono text-[#10B981] tabular-nums">
+              {config.ramTargetMb} MB toplam ({effectiveHeapMb} MB JVM heap)
+            </span>
+          </div>
+          <input
+            type="range"
+            min={384}
+            max={1024}
+            step={32}
+            value={config.ramTargetMb}
+            onChange={(e) => setConfig((c) => ({ ...c, ramTargetMb: Number(e.target.value) }))}
+            className="mt-2 w-full accent-[#10B981]"
+          />
+          <div className="mt-1.5 flex justify-between font-mono text-[10px] text-[#64748B]">
+            <span>384 MB (Ekstrem)</span>
+            <span>500 MB (Hedef)</span>
+            <span>768 MB (Modlu)</span>
+            <span>1024 MB</span>
+          </div>
         </div>
       </section>
 
@@ -198,16 +228,16 @@ export function ClientLayerView({
         ))}
       </section>
 
-      {/* One-Click Ultra-Low-RAM Mod Bundle (Optional Modrinth Mods) */}
+      {/* One-Click Optional Modrinth Perf Bundle */}
       <section className="flex flex-col gap-4 rounded-xl border border-[#232E3D] bg-[#121820] p-5 sm:flex-row sm:items-center sm:justify-between">
         <div className="max-w-2xl">
           <h2 className="font-display text-base font-semibold text-[#F1F5F9]">
             İsteğe Bağlı Düşük RAM Mod Paketi (Modrinth)
           </h2>
           <p className="mt-1 text-xs leading-relaxed text-[#94A3B8]">
-            Kendi Java modumuz yoktur; istersen aktif profile resmi Modrinth üzerinden{' '}
+            Kendi Java modumuz yoktur. 26.x / 1.21+ sürümlerde 500 MB altında en kararlı oyun için resmi Modrinth&apos;ten{' '}
             <span className="text-[#CBD5E1]">FerriteCore, Lithium, Sodium, ImmediatelyFast</span> ve{' '}
-            <span className="text-[#CBD5E1]">EntityCulling</span> kurarak oyun içi RAM&apos;i daha da düşürebilirsin.
+            <span className="text-[#CBD5E1]">EntityCulling</span> kurabilirsin.
           </p>
         </div>
         <button
@@ -235,23 +265,41 @@ export function ClientLayerView({
 
       {/* Engine Toggles */}
       <div className="space-y-3">
-        <h2 className="font-display text-lg font-semibold text-[#F1F5F9]">Optimizasyon Ayarları</h2>
+        <h2 className="font-display text-lg font-semibold text-[#F1F5F9]">Derin Bellek Optimizasyonu</h2>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <ToggleRow
-            label="Otomatik RAM Sıkıştırma (Win32)"
-            desc="Oyun açıldıktan 12 sn sonra her 25 saniyede bir kullanılmayan bellek sayfalarını işletim sistemine geri verir."
+            label="Maks. 500 MB Kilidi (Profil Üstüne Yazar)"
+            desc="Eski profilin 2048 MB ayarı olsa bile başlatırken otomatik ultra500 + SerialGC + 4–5 chunk sınırına kilitler."
+            checked={config.strict500Mode}
+            onChange={(v) => setConfig((c) => ({ ...c, strict500Mode: v }))}
+          />
+          <ToggleRow
+            label="C1-Only JIT Modu (TieredStopAtLevel=1)"
+            desc="Ağır C2 derleyicisini kapatır; açılışı hızlandırır ve native JIT bellek şişmesini ciddi ölçüde keser."
+            checked={config.lowJitMem}
+            onChange={(v) => setConfig((c) => ({ ...c, lowJitMem: v }))}
+          />
+          <ToggleRow
+            label="Basınç Odaklı Win32 RAM Sıkıştırma"
+            desc="Her 5 sn'de RAM'i ölçer; hedefe yaklaşınca kullanılmayan sayfaları K32EmptyWorkingSet ile boşaltır."
             checked={config.autoTrimRam}
             onChange={(v) => setConfig((c) => ({ ...c, autoTrimRam: v }))}
           />
           <ToggleRow
-            label="Ultra Düşük RAM Modu"
+            label="Sert Windows RAM Sınırı (HARDWS_MAX)"
+            desc="Windows'ta kesin Working Set tavanı koyar. Çok ağır modlarda disk takılması (stutter) yapabilir; varsayılan kapalıdır."
+            checked={config.hardWsCap}
+            onChange={(v) => setConfig((c) => ({ ...c, hardWsCap: v }))}
+          />
+          <ToggleRow
+            label="Ultra Düşük RAM options.txt Modu"
             desc="Parçacıkları, bulutları, mipmap önbelleğini, menü bulanıklığını ve chunk geçiş efektlerini kapatır."
             checked={config.lowMemoryMode}
             onChange={(v) => setConfig((c) => ({ ...c, lowMemoryMode: v }))}
           />
           <ToggleRow
             label="Açılışta Otomatik Uygula"
-            desc="Her oyun açılışında bu düşük RAM ve hız ayarlarını doğrudan Rust ile options.txt dosyasına yazar."
+            desc="Her oyun açılışında bu ayarları doğrudan Rust ile options.txt dosyasına yazar."
             checked={config.autoApplyOnLaunch}
             onChange={(v) => setConfig((c) => ({ ...c, autoApplyOnLaunch: v }))}
           />
@@ -267,12 +315,6 @@ export function ClientLayerView({
             checked={config.entityShadows}
             onChange={(v) => setConfig((c) => ({ ...c, entityShadows: v }))}
           />
-          <ToggleRow
-            label="Yumuşak Aydınlatma (AO)"
-            desc="Kapalı tutmak chunk yüklemelerini hızlandırır ve bellek baskısını azaltır."
-            checked={config.smoothLighting}
-            onChange={(v) => setConfig((c) => ({ ...c, smoothLighting: v }))}
-          />
         </div>
       </div>
 
@@ -285,8 +327,8 @@ export function ClientLayerView({
           </div>
           <input
             type="range"
-            min={60}
-            max={260}
+            min={30}
+            max={240}
             step={10}
             value={config.maxFps}
             onChange={(e) => setConfig((c) => ({ ...c, maxFps: Number(e.target.value) }))}
@@ -296,15 +338,17 @@ export function ClientLayerView({
 
         <div>
           <div className="flex justify-between text-xs text-[#CBD5E1]">
-            <span>Görüş Mesafesi (Render Distance)</span>
-            <span className="font-mono tabular-nums">{config.renderDistance} chunk</span>
+            <span>Görüş Mesafesi (Chunk RAM&apos;ini en çok etkiler)</span>
+            <span className="font-mono tabular-nums">
+              {config.strict500Mode ? Math.min(config.renderDistance, 5) : config.renderDistance} chunk
+            </span>
           </div>
           <input
             type="range"
             min={2}
-            max={24}
+            max={config.strict500Mode ? 5 : 24}
             step={1}
-            value={config.renderDistance}
+            value={config.strict500Mode ? Math.min(config.renderDistance, 5) : config.renderDistance}
             onChange={(e) =>
               setConfig((c) => ({ ...c, renderDistance: Number(e.target.value) }))
             }
@@ -315,18 +359,21 @@ export function ClientLayerView({
         <div>
           <div className="flex justify-between text-xs text-[#CBD5E1]">
             <span>Simülasyon Mesafesi</span>
-            <span className="font-mono tabular-nums">{config.simulationDistance} chunk</span>
+            <span className="font-mono tabular-nums">
+              {config.strict500Mode ? 5 : config.simulationDistance} chunk
+            </span>
           </div>
           <input
             type="range"
             min={5}
-            max={16}
+            max={config.strict500Mode ? 5 : 16}
             step={1}
-            value={config.simulationDistance}
+            disabled={config.strict500Mode}
+            value={config.strict500Mode ? 5 : config.simulationDistance}
             onChange={(e) =>
               setConfig((c) => ({ ...c, simulationDistance: Number(e.target.value) }))
             }
-            className="mt-2 w-full accent-[#10B981]"
+            className="mt-2 w-full accent-[#10B981] disabled:opacity-50"
           />
         </div>
 

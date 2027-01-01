@@ -1,5 +1,7 @@
 use crate::core::discord::DiscordRpc;
-use crate::core::memtrim::{get_process_ram_mb, trim_process_ram_mb};
+use crate::core::memtrim::{
+    apply_working_set_cap_mb, get_process_ram_mb, trim_current_process_ram_mb, trim_process_ram_mb,
+};
 use crate::error::{LauncherError, Result};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -21,6 +23,23 @@ pub struct RuntimeSnapshot {
     pub stage_label: String,
     pub game_ram_mb: Option<u32>,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MemTuneConfig {
+    pub auto_trim_ram: bool,
+    pub ram_target_mb: u32,
+    pub hard_ws_cap: bool,
+}
+
+impl Default for MemTuneConfig {
+    fn default() -> Self {
+        Self {
+            auto_trim_ram: true,
+            ram_target_mb: 500,
+            hard_ws_cap: false,
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -150,10 +169,13 @@ impl ProcessManager {
                 map.values().next().copied()
             }
         }?;
-        tokio::task::spawn_blocking(move || trim_process_ram_mb(target_pid))
-            .await
-            .ok()
-            .flatten()
+        tokio::task::spawn_blocking(move || {
+            let _ = trim_current_process_ram_mb();
+            trim_process_ram_mb(target_pid)
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -165,7 +187,7 @@ impl ProcessManager {
         java_bin: PathBuf,
         game_dir: PathBuf,
         args: Vec<String>,
-        auto_trim_ram: bool,
+        mem_tune: MemTuneConfig,
     ) -> Result<()> {
         if self.active.lock().await.contains_key(&profile_id) {
             return Err(LauncherError::Process("Bu profil zaten çalışıyor.".into()));
@@ -215,13 +237,20 @@ impl ProcessManager {
             let pid = profile_id.clone();
             let err_c = err_ref.clone();
             tokio::spawn(async move {
-                let mut lines = BufReader::with_capacity(4096, out).lines();
+                let mut lines = BufReader::with_capacity(2048, out).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
-                    let is_err = line.contains("/ERROR]")
+                    let is_oom = line.contains("OutOfMemoryError");
+                    let is_err = is_oom
+                        || line.contains("/ERROR]")
                         || line.contains("Exception")
                         || line.contains("Error:")
                         || line.contains("Crash report");
-                    if is_err {
+                    if is_oom {
+                        err_c.lock().await.insert(
+                            pid.clone(),
+                            "Bellek yetersiz (OutOfMemoryError). 500 MB limiti bu sürüm/mod sayısı için düşük kaldı; Barium Client'tan RAM hedefini 640–768 MB yapabilir veya FerriteCore/Lithium/Sodium kurabilirsin.".into(),
+                        );
+                    } else if is_err {
                         err_c.lock().await.insert(pid.clone(), line.clone());
                     }
                     let _ = app_c.emit(
@@ -241,10 +270,15 @@ impl ProcessManager {
             let pid = profile_id.clone();
             let err_c = err_ref.clone();
             tokio::spawn(async move {
-                let mut lines = BufReader::with_capacity(4096, err).lines();
+                let mut lines = BufReader::with_capacity(2048, err).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
                     let trimmed = line.trim();
-                    if !trimmed.is_empty() {
+                    if trimmed.contains("OutOfMemoryError") {
+                        err_c.lock().await.insert(
+                            pid.clone(),
+                            "Bellek yetersiz (OutOfMemoryError). 500 MB limiti bu sürüm/mod sayısı için düşük kaldı; Barium Client'tan RAM hedefini 640–768 MB yapabilir veya FerriteCore/Lithium/Sodium kurabilirsin.".into(),
+                        );
+                    } else if !trimmed.is_empty() {
                         err_c.lock().await.insert(pid.clone(), trimmed.to_string());
                     }
                     let _ = app_c.emit(
@@ -263,15 +297,44 @@ impl ProcessManager {
         let pid_exit = profile_id.clone();
         tokio::spawn(async move {
             let mut ticks: u32 = 0;
+            let mut cap_applied = false;
+            let mut self_trimmed = false;
+            let target_mb = mem_tune.ram_target_mb.max(320);
+            let trigger_mb = target_mb.saturating_sub(25);
+
             loop {
                 let sleep_ms = if ticks < 40 { 250 } else { 1000 };
                 ticks = ticks.saturating_add(1);
                 tokio::time::sleep(std::time::Duration::from_millis(sleep_ms)).await;
 
-                // Otomatik Windows RAM sıkıştırma (EmptyWorkingSet): ilk 12 sn sonra her 25 sn'de bir
-                if auto_trim_ram && ticks >= 42 && (ticks - 42) % 25 == 0 {
+                // Launcher'ın kendi RAM'ini oyun açıldıktan ~4 sn sonra küçült
+                if !self_trimmed && ticks >= 16 {
+                    self_trimmed = true;
+                    let _ = tokio::task::spawn_blocking(trim_current_process_ram_mb).await;
+                }
+
+                // İsteğe bağlı sert OS Working Set sınırı (~9 sn sonra, ilk yükleme geçince uygula)
+                if mem_tune.hard_ws_cap && !cap_applied && ticks >= 36 {
+                    cap_applied = true;
                     if let Some(raw_pid) = os_pid {
-                        let _ = tokio::task::spawn_blocking(move || trim_process_ram_mb(raw_pid)).await;
+                        let _ = tokio::task::spawn_blocking(move || {
+                            apply_working_set_cap_mb(raw_pid, target_mb, true)
+                        })
+                        .await;
+                    }
+                }
+
+                // Basınç odaklı otomatik RAM sıkıştırma (her 5 sn'de ölç; hedefe yaklaştıysa hemen kırp)
+                if mem_tune.auto_trim_ram && ticks >= 40 && (ticks - 40) % 5 == 0 {
+                    if let Some(raw_pid) = os_pid {
+                        let periodic = (ticks - 40) % 20 == 0;
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let cur = get_process_ram_mb(raw_pid).unwrap_or(0);
+                            if periodic || cur >= trigger_mb {
+                                let _ = trim_process_ram_mb(raw_pid);
+                            }
+                        })
+                        .await;
                     }
                 }
 
@@ -352,33 +415,66 @@ impl ProcessManager {
     }
 }
 
-/// Ultra düşük RAM ve hızlı açılış odaklı JVM bayrakları.
-/// `max_ram_mb <= 768` veya `"ultra500"` önayarında `SerialGC` kullanılır (G1GC'ye göre çok daha az yerel RAM harcar).
-pub fn build_gc_flags(min_ram_mb: u32, max_ram_mb: u32, preset: &str) -> Vec<String> {
+/// Toplam Görev Yöneticisi RAM kullanımını (Heap + Metaspace + CodeCache + DirectBuffer + Thread Stack + jemalloc)
+/// agresif biçimde düşüren saf Rust JVM bayrak üreticisi.
+pub fn build_gc_flags(
+    min_ram_mb: u32,
+    max_ram_mb: u32,
+    preset: &str,
+    low_jit_mem: bool,
+) -> Vec<String> {
+    if preset == "ultra500" || (preset == "lowmem" && max_ram_mb <= 576) {
+        // Heap + native toplamını ~500 MB bandında tutmak için heap'e güvenli pay bırakılır.
+        let heap_max = if max_ram_mb <= 512 {
+            320.min(max_ram_mb.max(256))
+        } else {
+            max_ram_mb.saturating_sub(180).max(320)
+        };
+        let heap_min = min_ram_mb.min(64).min(heap_max);
+
+        let mut flags = vec![
+            format!("-Xms{}M", heap_min),
+            format!("-Xmx{}M", heap_max),
+            "-Xss256k".into(),
+            "-XX:+UseSerialGC".into(),
+            "-XX:+UseCompressedOops".into(),
+            "-XX:-UsePerfData".into(),
+            "-XX:MinHeapFreeRatio=2".into(),
+            "-XX:MaxHeapFreeRatio=5".into(),
+            "-XX:NewRatio=3".into(),
+            "-XX:SurvivorRatio=8".into(),
+            "-XX:SoftRefLRUPolicyMSPerMB=0".into(),
+            "-XX:MetaspaceSize=48M".into(),
+            "-XX:MaxMetaspaceSize=128M".into(),
+            "-XX:CompressedClassSpaceSize=32M".into(),
+            "-XX:InitialCodeCacheSize=8M".into(),
+            "-XX:ReservedCodeCacheSize=32M".into(),
+            "-XX:MaxDirectMemorySize=64M".into(),
+            "-Dio.netty.allocator.type=unpooled".into(),
+            "-Dio.netty.allocator.maxOrder=3".into(),
+            "-Dio.netty.allocator.numHeapArenas=1".into(),
+            "-Dio.netty.allocator.numDirectArenas=1".into(),
+            "-Dorg.lwjgl.system.allocator=system".into(),
+            "-Dorg.lwjgl.util.NoChecks=true".into(),
+            "-Dmax.bg.threads=1".into(),
+            "-Dlog4j2.formatMsgNoLookups=true".into(),
+            "-Dsun.stdout.encoding=UTF-8".into(),
+        ];
+        if low_jit_mem {
+            // C1-only JIT: açılışı 2x hızlandırır ve C2 compiler RAM şişmesini tamamen keser.
+            flags.push("-XX:TieredStopAtLevel=1".into());
+        }
+        return flags;
+    }
+
     let clamped_min = min_ram_mb.min(max_ram_mb);
     let mut flags = vec![
         format!("-Xms{}M", clamped_min),
         format!("-Xmx{}M", max_ram_mb),
         "-Dlog4j2.formatMsgNoLookups=true".to_string(),
         "-Dsun.stdout.encoding=UTF-8".to_string(),
+        "-XX:+UnlockExperimentalVMOptions".to_string(),
     ];
-
-    if preset == "ultra500" || (preset == "lowmem" && max_ram_mb <= 768) {
-        // SerialGC + sıkı CodeCache/Metaspace sınırı (en düşük native JVM RSS)
-        flags.extend([
-            "-XX:+UseSerialGC".into(),
-            "-XX:ReservedCodeCacheSize=64M".into(),
-            "-XX:MaxMetaspaceSize=224M".into(),
-            "-XX:CompressedClassSpaceSize=64M".into(),
-            "-XX:SoftRefLRUPolicyMSPerMB=0".into(),
-            "-XX:MinHeapFreeRatio=5".into(),
-            "-XX:MaxHeapFreeRatio=10".into(),
-            "-XX:+DisableExplicitGC".into(),
-        ]);
-        return flags;
-    }
-
-    flags.push("-XX:+UnlockExperimentalVMOptions".to_string());
 
     match preset {
         "lowmem" => flags.extend([
@@ -393,9 +489,11 @@ pub fn build_gc_flags(min_ram_mb: u32, max_ram_mb: u32, preset: &str) -> Vec<Str
             "-XX:SoftRefLRUPolicyMSPerMB=0".into(),
             "-XX:MinHeapFreeRatio=5".into(),
             "-XX:MaxHeapFreeRatio=15".into(),
-            "-XX:ReservedCodeCacheSize=96M".into(),
-            "-XX:MaxMetaspaceSize=256M".into(),
-            "-XX:+DisableExplicitGC".into(),
+            "-XX:ReservedCodeCacheSize=64M".into(),
+            "-XX:MaxMetaspaceSize=192M".into(),
+            "-XX:MaxDirectMemorySize=128M".into(),
+            "-Dorg.lwjgl.system.allocator=system".into(),
+            "-Dio.netty.allocator.type=unpooled".into(),
             "-XX:+ParallelRefProcEnabled".into(),
         ]),
         "zgc" => flags.extend([

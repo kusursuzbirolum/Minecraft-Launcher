@@ -23,7 +23,7 @@ use crate::core::downloader::{
     DownloadTask, HashAlgo,
 };
 use crate::core::java::ensure_java_runtime;
-use crate::core::jvm::{build_gc_flags, join_classpath, ProcessManager, RuntimeSnapshot};
+use crate::core::jvm::{build_gc_flags, join_classpath, MemTuneConfig, ProcessManager, RuntimeSnapshot};
 use crate::core::manifest::{
     current_native_classifier_key, maven_coord_to_path, rules_allow_current_os, AssetIndexFile,
     ManifestService, VersionSummary,
@@ -78,6 +78,10 @@ struct LaunchRequest {
     discord_app_id: Option<String>,
     verify_files: Option<bool>,
     auto_trim_ram: Option<bool>,
+    strict_500_mode: Option<bool>,
+    ram_target_mb: Option<u32>,
+    hard_ws_cap: Option<bool>,
+    low_jit_mem: Option<bool>,
 }
 
 #[derive(serde::Deserialize)]
@@ -902,21 +906,53 @@ async fn run_launch_pipeline(
 
     check_cancel()?;
 
-    // Barium Client düşük RAM ayarlarını otomatik uygula
-    let mut auto_trim_ram = req.auto_trim_ram.unwrap_or(true);
+    // Barium Client düşük RAM ayarlarını otomatik yükle ve uygula (dosya yoksa varsayılan ultra500 uygulanır)
     let client_cfg_path = game_dir.join("barium-client.json");
-    if client_cfg_path.exists() {
-        if let Ok(cfg) = ClientProfile::load(&client_cfg_path).await {
-            auto_trim_ram = cfg.auto_trim_ram;
-            if cfg.auto_apply_on_launch {
-                let _ = cfg.apply_to_options_txt(&game_dir).await;
-            }
-        }
+    let client_cfg = if client_cfg_path.exists() {
+        ClientProfile::load(&client_cfg_path).await.unwrap_or_default()
+    } else {
+        ClientProfile::default()
+    };
+    if client_cfg.auto_apply_on_launch {
+        let _ = client_cfg.apply_to_options_txt(&game_dir).await;
     }
 
-    // Profile özel geçersiz kılmalar
-    let max_ram = profile.custom_ram_mb.unwrap_or(req.max_ram_mb);
-    let min_ram = profile.custom_min_ram_mb.unwrap_or(req.min_ram_mb).min(max_ram);
+    let auto_trim_ram = if client_cfg_path.exists() {
+        client_cfg.auto_trim_ram
+    } else {
+        req.auto_trim_ram.unwrap_or(true)
+    };
+    let strict_500 = if client_cfg_path.exists() {
+        client_cfg.strict_500_mode
+    } else {
+        req.strict_500_mode.unwrap_or(true)
+    };
+    let ram_target_mb = if client_cfg_path.exists() {
+        client_cfg.ram_target_mb
+    } else {
+        req.ram_target_mb.unwrap_or(500)
+    }
+    .clamp(384, 4096);
+    let hard_ws_cap = if client_cfg_path.exists() {
+        client_cfg.hard_ws_cap
+    } else {
+        req.hard_ws_cap.unwrap_or(false)
+    };
+    let low_jit_mem = if client_cfg_path.exists() {
+        client_cfg.low_jit_mem
+    } else {
+        req.low_jit_mem.unwrap_or(true)
+    };
+
+    // Profile özel geçersiz kılmalar (strict_500_mode açıksa eski 2048 MB değerleri otomatik sıkıştırılır)
+    let raw_max_ram = profile.custom_ram_mb.unwrap_or(req.max_ram_mb);
+    let raw_min_ram = profile.custom_min_ram_mb.unwrap_or(req.min_ram_mb);
+    let (max_ram, min_ram, effective_preset) = if strict_500 {
+        let cap = raw_max_ram.min(ram_target_mb);
+        (cap, raw_min_ram.min(64).min(cap), "ultra500")
+    } else {
+        (raw_max_ram, raw_min_ram.min(raw_max_ram), req.gc_preset.as_str())
+    };
     let width = profile.custom_width.unwrap_or(req.width);
     let height = profile.custom_height.unwrap_or(req.height);
     let extra_args_str = profile
@@ -932,7 +968,7 @@ async fn run_launch_pipeline(
         "-Dminecraft.launcher.brand=barium-launcher".to_string(),
         "-Dminecraft.launcher.version=1.0.0".to_string(),
     ];
-    jvm_args.extend(build_gc_flags(min_ram, max_ram, &req.gc_preset));
+    jvm_args.extend(build_gc_flags(min_ram, max_ram, effective_preset, low_jit_mem));
 
     let access_token = match account.provider {
         AuthProvider::Offline => "0".to_string(),
@@ -952,7 +988,13 @@ async fn run_launch_pipeline(
     };
 
     for token in extra_args_str.split_whitespace() {
-        jvm_args.push(token.to_string());
+        // Çakışan varsayılan bayrakları tekrarlama; strict_500 modunda özel -Xmx/-Xms engellenir.
+        if strict_500 && (token.starts_with("-Xmx") || token.starts_with("-Xms")) {
+            continue;
+        }
+        if !jvm_args.iter().any(|existing| existing.as_str() == token) {
+            jvm_args.push(token.to_string());
+        }
     }
 
     jvm_args.push("-cp".to_string());
@@ -1015,7 +1057,11 @@ async fn run_launch_pipeline(
             java_bin,
             game_dir,
             jvm_args,
-            auto_trim_ram,
+            MemTuneConfig {
+                auto_trim_ram,
+                ram_target_mb,
+                hard_ws_cap,
+            },
         )
         .await?;
 

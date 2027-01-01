@@ -448,9 +448,9 @@ export function SettingsView({
                 </div>
                 <input
                   type="range"
-                  min={128}
+                  min={64}
                   max={jvmConfig.maxRamMb}
-                  step={64}
+                  step={32}
                   value={Math.min(jvmConfig.minRamMb, jvmConfig.maxRamMb)}
                   onChange={(e) => onUpdateJvm({ minRamMb: Number(e.target.value) })}
                   className="mt-2 w-full accent-[#16A34A]"

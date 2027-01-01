@@ -39,7 +39,15 @@ export function buildJvmPreview(
     return 'Başlatma komutu için önce bir profil oluşturun veya seçin.';
   }
 
-  const effectiveMin = Math.min(jvm.minRamMb, jvm.maxRamMb);
+  const isUltra = jvm.gcPreset === 'ultra500' || (jvm.gcPreset === 'lowmem' && jvm.maxRamMb <= 576);
+  const effectiveMax = isUltra
+    ? jvm.maxRamMb <= 512
+      ? Math.min(320, Math.max(256, jvm.maxRamMb))
+      : Math.max(320, jvm.maxRamMb - 180)
+    : jvm.maxRamMb;
+  const effectiveMin = isUltra
+    ? Math.min(jvm.minRamMb, 64, effectiveMax)
+    : Math.min(jvm.minRamMb, effectiveMax);
   const preset = GC_PRESETS.find((p) => p.id === jvm.gcPreset);
   const javaMajor = inferJavaVersion(profile.mcVersion);
 
@@ -49,7 +57,7 @@ export function buildJvmPreview(
     `-Dminecraft.launcher.brand=barium-launcher`,
     `-Dminecraft.launcher.version=1.0.0`,
     `-Xms${effectiveMin}M`,
-    `-Xmx${jvm.maxRamMb}M`,
+    `-Xmx${effectiveMax}M`,
   ];
 
   if (account?.provider === 'elyby' && jvm.useAuthlibInjector) {

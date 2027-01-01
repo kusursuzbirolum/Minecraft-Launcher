@@ -187,6 +187,10 @@ export const tauriApi = {
     jvm: JvmConfig;
     verifyFiles?: boolean;
     autoTrimRam?: boolean;
+    strict500Mode?: boolean;
+    ramTargetMb?: number;
+    hardWsCap?: boolean;
+    lowJitMem?: boolean;
   }) =>
     invokeTauri<void>('launch_instance', {
       req: {
@@ -204,6 +208,10 @@ export const tauriApi = {
         discordAppId: req.jvm.discordAppId || null,
         verifyFiles: Boolean(req.verifyFiles),
         autoTrimRam: req.autoTrimRam ?? true,
+        strict500Mode: req.strict500Mode ?? true,
+        ramTargetMb: req.ramTargetMb ?? 500,
+        hardWsCap: req.hardWsCap ?? false,
+        lowJitMem: req.lowJitMem ?? true,
       },
     }),
 

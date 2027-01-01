@@ -19,9 +19,9 @@ pub struct ClientProfile {
     pub smooth_lighting: bool,
     #[serde(default)]
     pub bob_view: bool,
-    #[serde(default = "default_fov_effect")]
+    #[serde(default = "default_zero")]
     pub fov_effect_scale: f32,
-    #[serde(default = "default_screen_effect")]
+    #[serde(default = "default_zero")]
     pub screen_effect_scale: f32,
     #[serde(default = "default_render_dist")]
     pub render_distance: u8,
@@ -37,9 +37,17 @@ pub struct ClientProfile {
     pub auto_apply_on_launch: bool,
     #[serde(default = "default_true")]
     pub auto_trim_ram: bool,
+    #[serde(default = "default_true")]
+    pub strict_500_mode: bool,
+    #[serde(default = "default_ram_target")]
+    pub ram_target_mb: u32,
+    #[serde(default)]
+    pub hard_ws_cap: bool,
+    #[serde(default = "default_true")]
+    pub low_jit_mem: bool,
     #[serde(default)]
     pub full_bright: bool,
-    // İsteğe bağlı eski HUD alanları (geriye dönük uyumluluk)
+    // Geriye dönük uyumluluk alanları
     #[serde(default = "default_true")]
     pub hud_enabled: bool,
     #[serde(default = "default_true")]
@@ -78,13 +86,13 @@ pub struct ClientProfile {
     pub hud_corner: String,
 }
 
-fn default_schema() -> u8 { 4 }
+fn default_schema() -> u8 { 5 }
 fn default_true() -> bool { true }
-fn default_fov_effect() -> f32 { 0.0 }
-fn default_screen_effect() -> f32 { 0.2 }
-fn default_render_dist() -> u8 { 6 }
+fn default_zero() -> f32 { 0.0 }
+fn default_render_dist() -> u8 { 4 }
 fn default_sim_dist() -> u8 { 5 }
-fn default_max_fps() -> u32 { 140 }
+fn default_max_fps() -> u32 { 90 }
+fn default_ram_target() -> u32 { 500 }
 fn default_zoom_fov() -> u8 { 25 }
 fn default_hud_scale() -> f32 { 1.0 }
 fn default_hud_opacity() -> u8 { 72 }
@@ -94,19 +102,23 @@ fn default_corner() -> String { "top-left".to_string() }
 impl Default for ClientProfile {
     fn default() -> Self {
         Self {
-            schema_version: 4,
+            schema_version: 5,
             entity_shadows: false,
             smooth_lighting: false,
             bob_view: false,
             fov_effect_scale: 0.0,
-            screen_effect_scale: 0.2,
-            render_distance: 6,
+            screen_effect_scale: 0.0,
+            render_distance: 4,
             simulation_distance: 5,
             biome_blend_radius: 0,
-            max_fps: 140,
+            max_fps: 90,
             low_memory_mode: true,
             auto_apply_on_launch: true,
             auto_trim_ram: true,
+            strict_500_mode: true,
+            ram_target_mb: 500,
+            hard_ws_cap: false,
+            low_jit_mem: true,
             full_bright: false,
             hud_enabled: true,
             fps_hud: true,
@@ -165,22 +177,34 @@ impl ClientProfile {
             }
         }
 
+        let effective_render = if self.strict_500_mode {
+            self.render_distance.clamp(2, 5)
+        } else {
+            self.render_distance.clamp(2, 24)
+        };
+        let effective_sim = if self.strict_500_mode {
+            5
+        } else {
+            self.simulation_distance.clamp(5, 16)
+        };
+
         map.insert("enableVsync".into(), "false".into());
         map.insert("entityShadows".into(), self.entity_shadows.to_string());
         map.insert("ao".into(), self.smooth_lighting.to_string());
         map.insert("bobView".into(), self.bob_view.to_string());
         map.insert("fovEffectScale".into(), format!("{:.2}", self.fov_effect_scale));
         map.insert("screenEffectScale".into(), format!("{:.2}", self.screen_effect_scale));
-        map.insert("renderDistance".into(), self.render_distance.clamp(2, 24).to_string());
-        map.insert("simulationDistance".into(), self.simulation_distance.clamp(5, 16).to_string());
+        map.insert("renderDistance".into(), effective_render.to_string());
+        map.insert("simulationDistance".into(), effective_sim.to_string());
         map.insert("biomeBlendRadius".into(), self.biome_blend_radius.min(7).to_string());
         map.insert("maxFps".into(), self.max_fps.to_string());
         map.insert("pauseOnLostFocus".into(), "false".into());
+        map.insert("inactivityFpsLimit".into(), "\"afk\"".into());
         if self.full_bright {
             map.insert("gamma".into(), "15.0".into());
         }
 
-        if self.low_memory_mode {
+        if self.low_memory_mode || self.strict_500_mode {
             map.insert("graphicsMode".into(), "0".into());
             map.insert("particles".into(), "2".into());
             map.insert("renderClouds".into(), "\"false\"".into());
@@ -190,7 +214,7 @@ impl ClientProfile {
             map.insert("onboardAccessibility".into(), "false".into());
             map.insert("menuBackgroundBlurriness".into(), "0".into());
             map.insert("chunkSectionFadeInTime".into(), "0.0".into());
-            map.insert("weatherRadius".into(), "5".into());
+            map.insert("weatherRadius".into(), "2".into());
         }
 
         let out = map

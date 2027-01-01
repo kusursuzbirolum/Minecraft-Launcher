@@ -148,6 +148,10 @@ export interface ClientProfile {
   lowMemoryMode: boolean;
   autoApplyOnLaunch: boolean;
   autoTrimRam: boolean;
+  strict500Mode: boolean;
+  ramTargetMb: number;
+  hardWsCap: boolean;
+  lowJitMem: boolean;
   fullBright: boolean;
   hudEnabled: boolean;
   fpsHud: boolean;
