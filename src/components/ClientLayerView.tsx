@@ -42,8 +42,8 @@ export function ClientLayerView({
 
   const effectiveHeapMb =
     config.ramTargetMb <= 512
-      ? Math.min(320, Math.max(256, config.ramTargetMb))
-      : Math.max(320, config.ramTargetMb - 180);
+      ? Math.min(384, Math.max(256, config.ramTargetMb))
+      : Math.max(320, config.ramTargetMb - 140);
 
   const handleSaveAndApply = async () => {
     if (!inTauri || !activeProfile) return;
@@ -134,7 +134,7 @@ export function ClientLayerView({
             Barium Client · Maks. 500 MB
           </h1>
           <p className="mt-1 max-w-2xl text-sm text-[#94A3B8]">
-            Ek Java modu olmadan çalışan saf Rust bellek motoru: <span className="font-mono text-[#CBD5E1]">320 MB heap + C1 JIT + 128M Metaspace + 64M Direct + 32M CodeCache + jemalloc kapalı + 5 sn Win32 sıkıştırma</span>.
+            Ek Java modu olmadan çalışan saf Rust bellek motoru: <span className="font-mono text-[#CBD5E1]">384 MB heap + C1 JIT + 160M Metaspace + 64M Direct + 32M CodeCache + unpooled Netty + 5 sn Win32 sıkıştırma</span>. Oyun penceresi ve görev çubuğu ikonu otomatik Barium ikonu olur.
           </p>
         </div>
 

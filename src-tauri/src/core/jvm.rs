@@ -1,6 +1,7 @@
 use crate::core::discord::DiscordRpc;
 use crate::core::memtrim::{
-    apply_working_set_cap_mb, get_process_ram_mb, trim_current_process_ram_mb, trim_process_ram_mb,
+    apply_barium_window_icon, apply_working_set_cap_mb, get_process_ram_mb,
+    trim_current_process_ram_mb, trim_process_ram_mb,
 };
 use crate::error::{LauncherError, Result};
 use serde::Serialize;
@@ -250,8 +251,8 @@ impl ProcessManager {
                             pid.clone(),
                             "Bellek yetersiz (OutOfMemoryError). 500 MB limiti bu sürüm/mod sayısı için düşük kaldı; Barium Client'tan RAM hedefini 640–768 MB yapabilir veya FerriteCore/Lithium/Sodium kurabilirsin.".into(),
                         );
-                    } else if is_err {
-                        err_c.lock().await.insert(pid.clone(), line.clone());
+                    } else if is_err && !line.contains("UncaughtExceptionHandler") {
+                        err_c.lock().await.entry(pid.clone()).or_insert_with(|| line.clone());
                     }
                     let _ = app_c.emit(
                         "game-log",
@@ -278,8 +279,8 @@ impl ProcessManager {
                             pid.clone(),
                             "Bellek yetersiz (OutOfMemoryError). 500 MB limiti bu sürüm/mod sayısı için düşük kaldı; Barium Client'tan RAM hedefini 640–768 MB yapabilir veya FerriteCore/Lithium/Sodium kurabilirsin.".into(),
                         );
-                    } else if !trimmed.is_empty() {
-                        err_c.lock().await.insert(pid.clone(), trimmed.to_string());
+                    } else if !trimmed.is_empty() && !trimmed.contains("UncaughtExceptionHandler") {
+                        err_c.lock().await.entry(pid.clone()).or_insert_with(|| trimmed.to_string());
                     }
                     let _ = app_c.emit(
                         "game-log",
@@ -306,6 +307,16 @@ impl ProcessManager {
                 let sleep_ms = if ticks < 40 { 250 } else { 1000 };
                 ticks = ticks.saturating_add(1);
                 tokio::time::sleep(std::time::Duration::from_millis(sleep_ms)).await;
+
+                // Minecraft pencere/görev çubuğu ikonunu Barium ikonuyla değiştir (GLFW üzerine yazarsa ilk 20 sn tekrar uygula)
+                if matches!(ticks, 8 | 16 | 28 | 42 | 55) {
+                    if let Some(raw_pid) = os_pid {
+                        let _ = tokio::task::spawn_blocking(move || {
+                            apply_barium_window_icon(raw_pid);
+                        })
+                        .await;
+                    }
+                }
 
                 // Launcher'ın kendi RAM'ini oyun açıldıktan ~4 sn sonra küçült
                 if !self_trimmed && ticks >= 16 {
@@ -424,18 +435,17 @@ pub fn build_gc_flags(
     low_jit_mem: bool,
 ) -> Vec<String> {
     if preset == "ultra500" || (preset == "lowmem" && max_ram_mb <= 576) {
-        // Heap + native toplamını ~500 MB bandında tutmak için heap'e güvenli pay bırakılır.
+        // Heap + native toplamını ~500 MB bandında tutarken Render thread kararlılığını korur.
         let heap_max = if max_ram_mb <= 512 {
-            320.min(max_ram_mb.max(256))
+            384.min(max_ram_mb.max(256))
         } else {
-            max_ram_mb.saturating_sub(180).max(320)
+            max_ram_mb.saturating_sub(140).max(320)
         };
         let heap_min = min_ram_mb.min(64).min(heap_max);
 
         let mut flags = vec![
             format!("-Xms{}M", heap_min),
             format!("-Xmx{}M", heap_max),
-            "-Xss256k".into(),
             "-XX:+UseSerialGC".into(),
             "-XX:+UseCompressedOops".into(),
             "-XX:-UsePerfData".into(),
@@ -445,23 +455,17 @@ pub fn build_gc_flags(
             "-XX:SurvivorRatio=8".into(),
             "-XX:SoftRefLRUPolicyMSPerMB=0".into(),
             "-XX:MetaspaceSize=48M".into(),
-            "-XX:MaxMetaspaceSize=128M".into(),
+            "-XX:MaxMetaspaceSize=160M".into(),
             "-XX:CompressedClassSpaceSize=32M".into(),
             "-XX:InitialCodeCacheSize=8M".into(),
             "-XX:ReservedCodeCacheSize=32M".into(),
             "-XX:MaxDirectMemorySize=64M".into(),
             "-Dio.netty.allocator.type=unpooled".into(),
-            "-Dio.netty.allocator.maxOrder=3".into(),
-            "-Dio.netty.allocator.numHeapArenas=1".into(),
-            "-Dio.netty.allocator.numDirectArenas=1".into(),
-            "-Dorg.lwjgl.system.allocator=system".into(),
-            "-Dorg.lwjgl.util.NoChecks=true".into(),
-            "-Dmax.bg.threads=1".into(),
             "-Dlog4j2.formatMsgNoLookups=true".into(),
             "-Dsun.stdout.encoding=UTF-8".into(),
         ];
         if low_jit_mem {
-            // C1-only JIT: açılışı 2x hızlandırır ve C2 compiler RAM şişmesini tamamen keser.
+            // C1-only JIT: açılışı 2x hızlandırır ve C2 compiler RAM şişmesini keser.
             flags.push("-XX:TieredStopAtLevel=1".into());
         }
         return flags;

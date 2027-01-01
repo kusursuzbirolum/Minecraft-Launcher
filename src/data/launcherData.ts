@@ -125,7 +125,7 @@ export const CLIENT_PRESETS: { id: string; label: string; desc: string; values: 
   {
     id: 'lowmem',
     label: 'Maks. 500 MB (Önerilen)',
-    desc: '4 chunk, C1 JIT, SerialGC, 320 MB heap + otomatik Win32 sıkıştırma',
+    desc: '4 chunk, C1 JIT, SerialGC, 384 MB heap + otomatik Win32 sıkıştırma',
     values: {
       strict500Mode: true,
       ramTargetMb: 500,
@@ -186,9 +186,8 @@ export const GC_PRESETS = [
   {
     id: 'ultra500',
     label: 'Maks. ~500 MB (SerialGC + C1 JIT)',
-    description: '320 MB heap + 128M Metaspace + 64M Direct + 32M CodeCache + unpooled Netty + jemalloc kapalı.',
+    description: '384 MB heap + 160M Metaspace + 64M Direct + 32M CodeCache + unpooled Netty (Render thread güvenli).',
     flags: [
-      '-Xss256k',
       '-XX:+UseSerialGC',
       '-XX:+UseCompressedOops',
       '-XX:-UsePerfData',
@@ -198,19 +197,13 @@ export const GC_PRESETS = [
       '-XX:SurvivorRatio=8',
       '-XX:SoftRefLRUPolicyMSPerMB=0',
       '-XX:MetaspaceSize=48M',
-      '-XX:MaxMetaspaceSize=128M',
+      '-XX:MaxMetaspaceSize=160M',
       '-XX:CompressedClassSpaceSize=32M',
       '-XX:InitialCodeCacheSize=8M',
       '-XX:ReservedCodeCacheSize=32M',
       '-XX:MaxDirectMemorySize=64M',
       '-XX:TieredStopAtLevel=1',
       '-Dio.netty.allocator.type=unpooled',
-      '-Dio.netty.allocator.maxOrder=3',
-      '-Dio.netty.allocator.numHeapArenas=1',
-      '-Dio.netty.allocator.numDirectArenas=1',
-      '-Dorg.lwjgl.system.allocator=system',
-      '-Dorg.lwjgl.util.NoChecks=true',
-      '-Dmax.bg.threads=1',
     ],
   },
   {

@@ -199,9 +199,8 @@ impl ClientProfile {
         map.insert("biomeBlendRadius".into(), self.biome_blend_radius.min(7).to_string());
         map.insert("maxFps".into(), self.max_fps.to_string());
         map.insert("pauseOnLostFocus".into(), "false".into());
-        map.insert("inactivityFpsLimit".into(), "\"afk\"".into());
         if self.full_bright {
-            map.insert("gamma".into(), "15.0".into());
+            map.insert("gamma".into(), "10.0".into());
         }
 
         if self.low_memory_mode || self.strict_500_mode {
@@ -213,8 +212,7 @@ impl ClientProfile {
             map.insert("prioritizeChunkUpdates".into(), "0".into());
             map.insert("onboardAccessibility".into(), "false".into());
             map.insert("menuBackgroundBlurriness".into(), "0".into());
-            map.insert("chunkSectionFadeInTime".into(), "0.0".into());
-            map.insert("weatherRadius".into(), "2".into());
+            map.insert("weatherRadius".into(), "5".into());
         }
 
         let out = map
