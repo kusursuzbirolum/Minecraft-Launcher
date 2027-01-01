@@ -36,7 +36,7 @@ pub struct ClientProfile {
     pub low_memory_mode: bool,
     #[serde(default)]
     pub auto_apply_on_launch: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub auto_trim_ram: bool,
     #[serde(default = "default_true")]
     pub strict_500_mode: bool,
@@ -87,7 +87,7 @@ pub struct ClientProfile {
     pub hud_corner: String,
 }
 
-fn default_schema() -> u8 { 6 }
+fn default_schema() -> u8 { 7 }
 fn default_true() -> bool { true }
 fn default_render_dist() -> u8 { 8 }
 fn default_sim_dist() -> u8 { 8 }
@@ -102,7 +102,7 @@ fn default_corner() -> String { "top-left".to_string() }
 impl Default for ClientProfile {
     fn default() -> Self {
         Self {
-            schema_version: 6,
+            schema_version: 7,
             entity_shadows: true,
             smooth_lighting: true,
             bob_view: true,
@@ -114,7 +114,7 @@ impl Default for ClientProfile {
             max_fps: 120,
             low_memory_mode: false,
             auto_apply_on_launch: false,
-            auto_trim_ram: true,
+            auto_trim_ram: false,
             strict_500_mode: true,
             ram_target_mb: 500,
             hard_ws_cap: false,
@@ -148,7 +148,15 @@ impl ClientProfile {
             return Ok(Self::default());
         }
         let raw = tokio::fs::read(path).await?;
-        Ok(serde_json::from_slice(&raw)?)
+        let mut cfg: Self = serde_json::from_slice(&raw)?;
+        // Eski sürümlerden kalan FPS düşürücü ayarları (C1-only JIT, sürekli EmptyWorkingSet, sert WS sınırı) kapat.
+        if cfg.schema_version < 7 {
+            cfg.low_jit_mem = false;
+            cfg.auto_trim_ram = false;
+            cfg.hard_ws_cap = false;
+            cfg.schema_version = 7;
+        }
+        Ok(cfg)
     }
 
     pub async fn write_atomic(&self, path: &Path) -> Result<()> {

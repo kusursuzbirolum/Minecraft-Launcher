@@ -42,8 +42,8 @@ export function ClientLayerView({
 
   const effectiveHeapMb =
     config.ramTargetMb <= 512
-      ? Math.min(448, Math.max(320, config.ramTargetMb))
-      : Math.max(384, config.ramTargetMb - 128);
+      ? Math.min(448, Math.max(384, config.ramTargetMb))
+      : Math.max(448, config.ramTargetMb - 128);
 
   const handleSaveAndApply = async () => {
     if (!inTauri || !activeProfile) return;
@@ -134,7 +134,7 @@ export function ClientLayerView({
             Barium Client · Maks. 500 MB
           </h1>
           <p className="mt-1 max-w-2xl text-sm text-[#94A3B8]">
-            Ek Java modu ve oyun içi grafik kısıtlaması olmadan çalışan saf Rust motoru: <span className="font-mono text-[#CBD5E1]">448 MB heap + SerialGC + 256M Metaspace + 96M CodeCache + Win32 RAM sıkıştırma</span>. Yazı/doku bozulması yapan agresif JVM bayrakları temizlenmiştir.
+            Ek Java modu ve oyun içi grafik kısıtlaması olmadan çalışan saf Rust motoru: <span className="font-mono text-[#CBD5E1]">448 MB heap + düşük duraklamalı G1GC (1M region, 25 ms pause) + 256M Metaspace + 96M CodeCache</span>. FPS düşüren sürekli EmptyWorkingSet ve SerialGC kaldırılmıştır.
           </p>
         </div>
 
@@ -269,13 +269,13 @@ export function ClientLayerView({
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <ToggleRow
             label="Maks. 500 MB Kilidi (Profil Üstüne Yazar)"
-            desc="Eski profilin 2048 MB ayarı olsa bile başlatırken temiz ultra500 + SerialGC heap sınırına kilitler. Chunk ve grafik ayarlarına dokunmaz."
+            desc="Eski profilin 2048 MB ayarı olsa bile başlatırken düşük duraklamalı G1GC heap sınırına kilitler. Akıcı FPS için 768 MB önerilir."
             checked={config.strict500Mode}
             onChange={(v) => setConfig((c) => ({ ...c, strict500Mode: v }))}
           />
           <ToggleRow
-            label="Basınç Odaklı Win32 RAM Sıkıştırma"
-            desc="Her 5 sn'de RAM'i ölçer; hedefe yaklaşınca kullanılmayan sayfaları K32EmptyWorkingSet ile boşaltır."
+            label="Acil Durum Win32 RAM Sıkıştırma"
+            desc="Kapalı önerilir (aktif sayfaları diske atmak FPS drop yapar). Açıksa yalnızca RAM hedefin +64 MB üstüne çıkarsa (en fazla 45 sn'de bir) kırpar."
             checked={config.autoTrimRam}
             onChange={(v) => setConfig((c) => ({ ...c, autoTrimRam: v }))}
           />

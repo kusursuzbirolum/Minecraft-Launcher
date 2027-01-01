@@ -1,14 +1,16 @@
 /// Sıfır dış bağımlılıklı, saf Rust Windows bellek izleme, sınırlandırma, temizleme ve pencere ikonu modülü.
 /// Minecraft Java sürecinin gerçek çalışma kümesini (Working Set / Görev Yöneticisi RAM) ölçer,
-/// `K32EmptyWorkingSet` ile kullanılmayan bellek sayfalarını geri alır, isteğe bağlı olarak
-/// `SetProcessWorkingSetSizeEx` ile RAM sınırı uygular ve oyun penceresinin hem WM_SETICON hem
-/// sınıf ikonunu (`GCLP_HICON` / `GCLP_HICONSM`) Barium Launcher'ın 7 boyutlu ikonuyla değiştirir.
+/// `K32EmptyWorkingSet` ile isteğe bağlı bellek sıkıştırma yapar ve oyun penceresinin hem
+/// WM_SETICON hem sınıf ikonunu (`GCLP_HICON` / `GCLP_HICONSM`) hem de Windows 10/11
+/// `SHGetPropertyStoreForWindow` (`PKEY_AppUserModel_RelaunchIconResource` / `ID`) bilgisini
+/// Barium Launcher'ın 7 boyutlu ikonuyla günceller.
 
 #[cfg(windows)]
 mod win {
     use std::ffi::c_void;
     use std::mem::{size_of, zeroed};
     use std::os::windows::ffi::OsStrExt;
+    use std::path::PathBuf;
     use std::sync::OnceLock;
 
     const BARIUM_ICON_ICO: &[u8] = include_bytes!("../../icons/icon.ico");
@@ -24,6 +26,7 @@ mod win {
     const IMAGE_ICON: u32 = 1;
     const LR_LOADFROMFILE: u32 = 0x0010;
     const LR_DEFAULTSIZE: u32 = 0x0040;
+    const WM_GETICON: u32 = 0x007F;
     const WM_SETICON: u32 = 0x0080;
     const ICON_SMALL: usize = 0;
     const ICON_BIG: usize = 1;
@@ -31,6 +34,82 @@ mod win {
     const GCLP_HICONSM: i32 = -34;
     const GW_OWNER: u32 = 4;
     const SMTO_ABORTIFHUNG: u32 = 0x0002;
+    const SM_CXICON: i32 = 11;
+    const SM_CYICON: i32 = 12;
+    const SM_CXSMICON: i32 = 49;
+    const SM_CYSMICON: i32 = 50;
+
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const VT_LPWSTR: u16 = 31;
+
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    #[repr(C)]
+    struct PropertyKey {
+        fmtid: Guid,
+        pid: u32,
+    }
+
+    #[repr(C)]
+    struct PropVariant {
+        vt: u16,
+        w_reserved1: u16,
+        w_reserved2: u16,
+        w_reserved3: u16,
+        pwsz_val: *const u16,
+        _pad: usize,
+    }
+
+    #[repr(C)]
+    struct IPropertyStoreVtbl {
+        query_interface: usize,
+        add_ref: usize,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+        get_count: usize,
+        get_at: usize,
+        get_value: usize,
+        set_value:
+            unsafe extern "system" fn(*mut c_void, *const PropertyKey, *const PropVariant) -> i32,
+        commit: unsafe extern "system" fn(*mut c_void) -> i32,
+    }
+
+    #[repr(C)]
+    struct IPropertyStore {
+        vtbl: *const IPropertyStoreVtbl,
+    }
+
+    const IID_IPROPERTYSTORE: Guid = Guid {
+        data1: 0x886d_8eeb,
+        data2: 0x8cf2,
+        data3: 0x4446,
+        data4: [0x8d, 0x02, 0xcd, 0xba, 0x1d, 0xbd, 0xcf, 0x99],
+    };
+
+    const APP_USER_MODEL_GUID: Guid = Guid {
+        data1: 0x9f4c_2855,
+        data2: 0x9f79,
+        data3: 0x4b39,
+        data4: [0xa8, 0xd0, 0xe1, 0xd4, 0x2d, 0xe1, 0xd5, 0xf3],
+    };
+
+    const PKEY_AUM_RELAUNCH_ICON: PropertyKey = PropertyKey {
+        fmtid: APP_USER_MODEL_GUID,
+        pid: 3,
+    };
+    const PKEY_AUM_RELAUNCH_NAME: PropertyKey = PropertyKey {
+        fmtid: APP_USER_MODEL_GUID,
+        pid: 4,
+    };
+    const PKEY_AUM_ID: PropertyKey = PropertyKey {
+        fmtid: APP_USER_MODEL_GUID,
+        pid: 5,
+    };
 
     #[repr(C)]
     struct ProcessMemoryCounters {
@@ -60,10 +139,15 @@ mod win {
         sz_exe_file: [u16; 260],
     }
 
-    struct EnumCtx {
-        target_pids: Vec<u32>,
+    struct IconBundle {
         small_icon: isize,
         big_icon: isize,
+        ico_path: PathBuf,
+    }
+
+    struct EnumCtx<'a> {
+        target_pids: Vec<u32>,
+        icons: &'a IconBundle,
         updated: bool,
     }
 
@@ -98,6 +182,7 @@ mod win {
         fn GetWindowThreadProcessId(hwnd: *mut c_void, process_id: *mut u32) -> u32;
         fn IsWindowVisible(hwnd: *mut c_void) -> i32;
         fn GetWindow(hwnd: *mut c_void, cmd: u32) -> *mut c_void;
+        fn GetSystemMetrics(index: i32) -> i32;
         fn LoadImageW(
             hinst: *mut c_void,
             name: *const u16,
@@ -119,6 +204,27 @@ mod win {
         fn SetClassLongPtrW(hwnd: *mut c_void, index: i32, new_long: isize) -> usize;
         #[cfg(target_pointer_width = "32")]
         fn SetClassLongW(hwnd: *mut c_void, index: i32, new_long: i32) -> u32;
+    }
+
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(reserved: *mut c_void, dw_coinit: u32) -> i32;
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn SHGetPropertyStoreForWindow(
+            hwnd: *mut c_void,
+            riid: *const Guid,
+            ppv: *mut *mut c_void,
+        ) -> i32;
+    }
+
+    fn to_wide_null(s: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
     }
 
     fn collect_pid_tree(root_pid: u32) -> Vec<u32> {
@@ -167,70 +273,79 @@ mod win {
         }
     }
 
-    fn cached_barium_icons() -> Option<(isize, isize)> {
-        static ICONS: OnceLock<(usize, usize)> = OnceLock::new();
-        let pair = ICONS.get_or_init(|| {
-            // Sürümlü dosya adı: eski 3 karelik önbellek ikonunun yeniden okunmasını önler.
-            let ico_path = std::env::temp_dir().join("barium-launcher-icon-v2.ico");
-            let needs_write = std::fs::metadata(&ico_path)
-                .map(|m| m.len() != BARIUM_ICON_ICO.len() as u64)
-                .unwrap_or(true);
-            if needs_write {
-                let _ = std::fs::write(&ico_path, BARIUM_ICON_ICO);
-            }
-            let wide: Vec<u16> = ico_path
-                .as_os_str()
-                .encode_wide()
-                .chain(std::iter::once(0))
-                .collect();
-            unsafe {
-                let mut small = LoadImageW(
-                    std::ptr::null_mut(),
-                    wide.as_ptr(),
-                    IMAGE_ICON,
-                    16,
-                    16,
-                    LR_LOADFROMFILE,
-                );
-                let mut big = LoadImageW(
-                    std::ptr::null_mut(),
-                    wide.as_ptr(),
-                    IMAGE_ICON,
-                    48,
-                    48,
-                    LR_LOADFROMFILE,
-                );
-                if big.is_null() {
-                    big = LoadImageW(
+    fn cached_barium_icons() -> Option<&'static IconBundle> {
+        static BUNDLE: OnceLock<Option<IconBundle>> = OnceLock::new();
+        BUNDLE
+            .get_or_init(|| {
+                let ico_path = std::env::temp_dir().join("barium-launcher-icon-v3.ico");
+                let needs_write = std::fs::metadata(&ico_path)
+                    .map(|m| m.len() != BARIUM_ICON_ICO.len() as u64)
+                    .unwrap_or(true);
+                if needs_write {
+                    let _ = std::fs::write(&ico_path, BARIUM_ICON_ICO);
+                }
+                let wide: Vec<u16> = ico_path
+                    .as_os_str()
+                    .encode_wide()
+                    .chain(std::iter::once(0))
+                    .collect();
+                unsafe {
+                    let sm_w = GetSystemMetrics(SM_CXSMICON).max(16);
+                    let sm_h = GetSystemMetrics(SM_CYSMICON).max(16);
+                    let bg_w = GetSystemMetrics(SM_CXICON).max(32);
+                    let bg_h = GetSystemMetrics(SM_CYICON).max(32);
+
+                    let mut small = LoadImageW(
                         std::ptr::null_mut(),
                         wide.as_ptr(),
                         IMAGE_ICON,
-                        32,
-                        32,
+                        sm_w,
+                        sm_h,
                         LR_LOADFROMFILE,
                     );
-                }
-                if small.is_null() {
-                    small = LoadImageW(
+                    let mut big = LoadImageW(
                         std::ptr::null_mut(),
                         wide.as_ptr(),
                         IMAGE_ICON,
-                        0,
-                        0,
-                        LR_LOADFROMFILE | LR_DEFAULTSIZE,
+                        bg_w,
+                        bg_h,
+                        LR_LOADFROMFILE,
                     );
+                    if big.is_null() {
+                        big = LoadImageW(
+                            std::ptr::null_mut(),
+                            wide.as_ptr(),
+                            IMAGE_ICON,
+                            48,
+                            48,
+                            LR_LOADFROMFILE,
+                        );
+                    }
+                    if small.is_null() {
+                        small = LoadImageW(
+                            std::ptr::null_mut(),
+                            wide.as_ptr(),
+                            IMAGE_ICON,
+                            0,
+                            0,
+                            LR_LOADFROMFILE | LR_DEFAULTSIZE,
+                        );
+                    }
+                    if big.is_null() {
+                        big = small;
+                    }
+                    if small.is_null() && big.is_null() {
+                        None
+                    } else {
+                        Some(IconBundle {
+                            small_icon: small as isize,
+                            big_icon: big as isize,
+                            ico_path,
+                        })
+                    }
                 }
-                if big.is_null() {
-                    big = small;
-                }
-                (small as usize, big as usize)
-            }
-        });
-        if pair.0 == 0 && pair.1 == 0 {
-            None
-        } else {
-            Some((pair.0 as isize, pair.1 as isize))
-        }
+            })
+            .as_ref()
     }
 
     unsafe fn set_class_icon(hwnd: *mut c_void, index: i32, icon: isize) {
@@ -244,56 +359,120 @@ mod win {
         }
     }
 
+    unsafe fn apply_shell_app_user_model(hwnd: *mut c_void, ico_path: &PathBuf) {
+        let _ = CoInitializeEx(std::ptr::null_mut(), COINIT_APARTMENTTHREADED);
+        let mut store_ptr: *mut c_void = std::ptr::null_mut();
+        let hr = SHGetPropertyStoreForWindow(hwnd, &IID_IPROPERTYSTORE, &mut store_ptr);
+        if hr < 0 || store_ptr.is_null() {
+            return;
+        }
+        let store = store_ptr as *mut IPropertyStore;
+        let vtbl = (*store).vtbl;
+        if vtbl.is_null() {
+            return;
+        }
+
+        let icon_res = format!("{},0", ico_path.to_string_lossy());
+        let icon_w = to_wide_null(&icon_res);
+        let name_w = to_wide_null("Barium Client");
+        let app_id_w = to_wide_null("org.barium.minecraft");
+
+        let make_lpwstr = |buf: &[u16]| PropVariant {
+            vt: VT_LPWSTR,
+            w_reserved1: 0,
+            w_reserved2: 0,
+            w_reserved3: 0,
+            pwsz_val: buf.as_ptr(),
+            _pad: 0,
+        };
+
+        let pv_id = make_lpwstr(&app_id_w);
+        let pv_icon = make_lpwstr(&icon_w);
+        let pv_name = make_lpwstr(&name_w);
+
+        let _ = ((*vtbl).set_value)(store_ptr, &PKEY_AUM_ID, &pv_id);
+        let _ = ((*vtbl).set_value)(store_ptr, &PKEY_AUM_RELAUNCH_ICON, &pv_icon);
+        let _ = ((*vtbl).set_value)(store_ptr, &PKEY_AUM_RELAUNCH_NAME, &pv_name);
+        let _ = ((*vtbl).commit)(store_ptr);
+        let _ = ((*vtbl).release)(store_ptr);
+    }
+
     unsafe extern "system" fn enum_windows_cb(hwnd: *mut c_void, lparam: isize) -> i32 {
-        let ctx = &mut *(lparam as *mut EnumCtx);
+        let ctx = &mut *(lparam as *mut EnumCtx<'_>);
         let mut win_pid: u32 = 0;
         let _ = GetWindowThreadProcessId(hwnd, &mut win_pid);
         if ctx.target_pids.contains(&win_pid)
             && IsWindowVisible(hwnd) != 0
             && GetWindow(hwnd, GW_OWNER).is_null()
         {
-            let mut dummy: usize = 0;
-            if ctx.small_icon != 0 {
-                set_class_icon(hwnd, GCLP_HICONSM, ctx.small_icon);
-                let _ = SendMessageTimeoutW(
-                    hwnd,
-                    WM_SETICON,
-                    ICON_SMALL,
-                    ctx.small_icon,
-                    SMTO_ABORTIFHUNG,
-                    250,
-                    &mut dummy,
-                );
+            let mut cur_small: usize = 0;
+            let mut cur_big: usize = 0;
+            let _ = SendMessageTimeoutW(
+                hwnd,
+                WM_GETICON,
+                ICON_SMALL,
+                0,
+                SMTO_ABORTIFHUNG,
+                150,
+                &mut cur_small,
+            );
+            let _ = SendMessageTimeoutW(
+                hwnd,
+                WM_GETICON,
+                ICON_BIG,
+                0,
+                SMTO_ABORTIFHUNG,
+                150,
+                &mut cur_big,
+            );
+
+            let small_mismatch = ctx.icons.small_icon != 0 && cur_small as isize != ctx.icons.small_icon;
+            let big_mismatch = ctx.icons.big_icon != 0 && cur_big as isize != ctx.icons.big_icon;
+
+            if small_mismatch || big_mismatch {
+                let mut dummy: usize = 0;
+                if ctx.icons.small_icon != 0 {
+                    set_class_icon(hwnd, GCLP_HICONSM, ctx.icons.small_icon);
+                    let _ = SendMessageTimeoutW(
+                        hwnd,
+                        WM_SETICON,
+                        ICON_SMALL,
+                        ctx.icons.small_icon,
+                        SMTO_ABORTIFHUNG,
+                        250,
+                        &mut dummy,
+                    );
+                }
+                if ctx.icons.big_icon != 0 {
+                    set_class_icon(hwnd, GCLP_HICON, ctx.icons.big_icon);
+                    let _ = SendMessageTimeoutW(
+                        hwnd,
+                        WM_SETICON,
+                        ICON_BIG,
+                        ctx.icons.big_icon,
+                        SMTO_ABORTIFHUNG,
+                        250,
+                        &mut dummy,
+                    );
+                }
+                apply_shell_app_user_model(hwnd, &ctx.icons.ico_path);
+                ctx.updated = true;
             }
-            if ctx.big_icon != 0 {
-                set_class_icon(hwnd, GCLP_HICON, ctx.big_icon);
-                let _ = SendMessageTimeoutW(
-                    hwnd,
-                    WM_SETICON,
-                    ICON_BIG,
-                    ctx.big_icon,
-                    SMTO_ABORTIFHUNG,
-                    250,
-                    &mut dummy,
-                );
-            }
-            ctx.updated = true;
         }
         1
     }
 
     pub fn apply_window_icon(pid: u32) -> bool {
-        let Some((small_icon, big_icon)) = cached_barium_icons() else {
+        let Some(icons) = cached_barium_icons() else {
             return false;
         };
         let mut ctx = EnumCtx {
             target_pids: collect_pid_tree(pid),
-            small_icon,
-            big_icon,
+            icons,
             updated: false,
         };
         unsafe {
-            let _ = EnumWindows(enum_windows_cb, &mut ctx as *mut EnumCtx as isize);
+            let _ = EnumWindows(enum_windows_cb, &mut ctx as *mut EnumCtx<'_> as isize);
         }
         ctx.updated
     }

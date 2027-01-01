@@ -207,7 +207,7 @@ export const tauriApi = {
         discordRpcEnabled: req.jvm.discordRpcEnabled,
         discordAppId: req.jvm.discordAppId || null,
         verifyFiles: Boolean(req.verifyFiles),
-        autoTrimRam: req.autoTrimRam ?? true,
+        autoTrimRam: req.autoTrimRam ?? false,
         strict500Mode: req.strict500Mode ?? true,
         ramTargetMb: req.ramTargetMb ?? 500,
         hardWsCap: req.hardWsCap ?? false,

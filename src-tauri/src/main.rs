@@ -920,7 +920,7 @@ async fn run_launch_pipeline(
     let auto_trim_ram = if client_cfg_path.exists() {
         client_cfg.auto_trim_ram
     } else {
-        req.auto_trim_ram.unwrap_or(true)
+        req.auto_trim_ram.unwrap_or(false)
     };
     let strict_500 = if client_cfg_path.exists() {
         client_cfg.strict_500_mode

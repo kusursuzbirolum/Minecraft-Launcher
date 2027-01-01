@@ -36,7 +36,7 @@ pub struct MemTuneConfig {
 impl Default for MemTuneConfig {
     fn default() -> Self {
         Self {
-            auto_trim_ram: true,
+            auto_trim_ram: false,
             ram_target_mb: 500,
             hard_ws_cap: false,
         }
@@ -306,32 +306,31 @@ impl ProcessManager {
             let mut ticks: u32 = 0;
             let mut cap_applied = false;
             let mut self_trimmed = false;
-            let mut icon_applied_hits: u8 = 0;
-            let target_mb = mem_tune.ram_target_mb.max(320);
-            let trigger_mb = target_mb.saturating_sub(25);
+            let mut last_trim_tick: u32 = 0;
+            let target_mb = mem_tune.ram_target_mb.max(384);
+            // Sadece gerçek bellek taşmasında (hedefin +64 MB üstünde) acil sıkıştırma yap.
+            let emergency_mb = target_mb.saturating_add(64);
 
             loop {
                 let sleep_ms = if ticks < 40 { 250 } else { 1000 };
                 ticks = ticks.saturating_add(1);
                 tokio::time::sleep(std::time::Duration::from_millis(sleep_ms)).await;
 
-                // Minecraft penceresi açılana kadar (120 sn'ye kadar) ve açıldıktan sonra GLFW üzerine yazarsa tekrar Barium ikonunu uygula
-                let should_check_icon = icon_applied_hits < 4
-                    && ((ticks <= 40 && ticks % 4 == 0) || (ticks > 40 && ticks <= 160 && ticks % 2 == 0));
+                // Minecraft penceresi açılana kadar hızlı, sonra kaynak yükleme / fullscreen sonrası
+                // GLFW ikonu sıfırlarsa anında geri yüklemek için hafif WM_GETICON kontrolü yap.
+                let should_check_icon = (ticks <= 40 && ticks % 4 == 0)
+                    || (ticks > 40 && ticks <= 220 && ticks % 2 == 0)
+                    || (ticks > 220 && ticks % 5 == 0);
                 if should_check_icon {
                     if let Some(raw_pid) = os_pid {
-                        let applied = tokio::task::spawn_blocking(move || {
+                        let _ = tokio::task::spawn_blocking(move || {
                             apply_barium_window_icon(raw_pid)
                         })
-                        .await
-                        .unwrap_or(false);
-                        if applied {
-                            icon_applied_hits = icon_applied_hits.saturating_add(1);
-                        }
+                        .await;
                     }
                 }
 
-                // Launcher'ın kendi RAM'ini oyun açıldıktan ~4 sn sonra küçült
+                // Launcher'ın kendi RAM'ini oyun açıldıktan ~4 sn sonra bir kez küçült
                 if !self_trimmed && ticks >= 16 {
                     self_trimmed = true;
                     let _ = tokio::task::spawn_blocking(trim_current_process_ram_mb).await;
@@ -348,17 +347,24 @@ impl ProcessManager {
                     }
                 }
 
-                // Basınç odaklı otomatik RAM sıkıştırma (her 5 sn'de ölç; hedefe yaklaştıysa hemen kırp)
-                if mem_tune.auto_trim_ram && ticks >= 40 && (ticks - 40) % 5 == 0 {
+                // Acil durum odaklı RAM sıkıştırma: körü körüne 20 sn'de bir EmptyWorkingSet çağırmak
+                // aktif OpenGL/chunk sayfalarını diske atıp ciddi FPS drop (page fault) oluşturur.
+                if mem_tune.auto_trim_ram && ticks >= 60 && ticks.saturating_sub(last_trim_tick) >= 45 {
                     if let Some(raw_pid) = os_pid {
-                        let periodic = (ticks - 40) % 20 == 0;
-                        let _ = tokio::task::spawn_blocking(move || {
+                        let trimmed = tokio::task::spawn_blocking(move || {
                             let cur = get_process_ram_mb(raw_pid).unwrap_or(0);
-                            if periodic || cur >= trigger_mb {
+                            if cur >= emergency_mb {
                                 let _ = trim_process_ram_mb(raw_pid);
+                                true
+                            } else {
+                                false
                             }
                         })
-                        .await;
+                        .await
+                        .unwrap_or(false);
+                        if trimmed {
+                            last_trim_tick = ticks;
+                        }
                     }
                 }
 
@@ -448,31 +454,38 @@ pub fn build_gc_flags(
     low_jit_mem: bool,
 ) -> Vec<String> {
     if preset == "ultra500" || (preset == "lowmem" && max_ram_mb <= 576) {
-        // DirectByteBuffer / font / texture bozulmalarına yol açan aşırı düşük DirectMemory ve CodeCache sınırları kaldırıldı.
-        // Heap güvenli tutulurken kullanılmayan sayfalar Win32 EmptyWorkingSet ile işletim sistemine geri verilir.
+        // SerialGC (tek iş parçacıklı stop-the-world) ve SoftRefLRUPolicyMSPerMB=0 ciddi FPS düşüşüne
+        // yol açtığı için düşük duraklamalı, küçük bölgeli (1M) G1GC kullanılır.
         let heap_max = if max_ram_mb <= 512 {
-            448.min(max_ram_mb.max(320))
+            448.min(max_ram_mb.max(384))
         } else {
-            max_ram_mb.saturating_sub(128).max(384)
+            max_ram_mb.saturating_sub(128).max(448)
         };
-        let heap_min = min_ram_mb.min(64).min(heap_max);
+        let heap_min = min_ram_mb.min(128).min(heap_max);
 
         let mut flags = vec![
             format!("-Xms{}M", heap_min),
             format!("-Xmx{}M", heap_max),
-            "-XX:+UseSerialGC".into(),
+            "-XX:+UseG1GC".into(),
+            "-XX:G1HeapRegionSize=1M".into(),
+            "-XX:G1NewSizePercent=15".into(),
+            "-XX:G1MaxNewSizePercent=30".into(),
+            "-XX:G1ReservePercent=10".into(),
+            "-XX:InitiatingHeapOccupancyPercent=35".into(),
+            "-XX:MaxGCPauseMillis=25".into(),
+            "-XX:+ParallelRefProcEnabled".into(),
             "-XX:+UseCompressedOops".into(),
             "-XX:-UsePerfData".into(),
-            "-XX:MinHeapFreeRatio=5".into(),
-            "-XX:MaxHeapFreeRatio=15".into(),
-            "-XX:SoftRefLRUPolicyMSPerMB=0".into(),
+            "-XX:MinHeapFreeRatio=15".into(),
+            "-XX:MaxHeapFreeRatio=35".into(),
+            "-XX:SoftRefLRUPolicyMSPerMB=50".into(),
             "-XX:ReservedCodeCacheSize=96M".into(),
             "-XX:MaxMetaspaceSize=256M".into(),
             "-Dlog4j2.formatMsgNoLookups=true".into(),
             "-Dsun.stdout.encoding=UTF-8".into(),
         ];
         if low_jit_mem {
-            // İsteğe bağlı C1-only JIT modu (varsayılan kapalı)
+            // İsteğe bağlı C1-only JIT modu (FPS düşürebilir, varsayılan kapalı)
             flags.push("-XX:TieredStopAtLevel=1".into());
         }
         return flags;
@@ -497,9 +510,9 @@ pub fn build_gc_flags(
             "-XX:InitiatingHeapOccupancyPercent=25".into(),
             "-XX:MaxGCPauseMillis=50".into(),
             "-XX:+UseStringDeduplication".into(),
-            "-XX:SoftRefLRUPolicyMSPerMB=0".into(),
-            "-XX:MinHeapFreeRatio=5".into(),
-            "-XX:MaxHeapFreeRatio=15".into(),
+            "-XX:SoftRefLRUPolicyMSPerMB=50".into(),
+            "-XX:MinHeapFreeRatio=15".into(),
+            "-XX:MaxHeapFreeRatio=35".into(),
             "-XX:ReservedCodeCacheSize=96M".into(),
             "-XX:MaxMetaspaceSize=256M".into(),
             "-XX:+DisableExplicitGC".into(),
