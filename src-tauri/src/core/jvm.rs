@@ -8,7 +8,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -47,9 +47,80 @@ impl Default for MemTuneConfig {
 pub struct ProcessManager {
     active: Arc<Mutex<HashMap<String, Child>>>,
     pids: Arc<Mutex<HashMap<String, u32>>>,
+    run_ids: Arc<Mutex<HashMap<String, u64>>>,
+    run_seq: Arc<AtomicU64>,
     preparing: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
-    last_errors: Arc<Mutex<HashMap<String, String>>>,
+    last_errors: Arc<Mutex<HashMap<String, (u8, String)>>>,
     status: Arc<Mutex<Option<RuntimeSnapshot>>>,
+}
+
+fn classify_error_line(line: &str) -> (u8, Option<String>) {
+    let t = line.trim();
+    if t.is_empty() {
+        return (0, None);
+    }
+    if t.contains("OutOfMemoryError") {
+        return (
+            3,
+            Some("Bellek yetersiz (OutOfMemoryError). RAM hedefini 640–768 MB yapabilir veya FerriteCore/Lithium/Sodium kurabilirsin.".into()),
+        );
+    }
+    // İsteğe bağlı mod Mixin uyarılarını (ör. JEI yüklü değilken gelen WARN) asla çökme hatası sayma.
+    if t.contains("/WARN]")
+        || t.contains("Error loading class:")
+        || t.contains("UncaughtExceptionHandler")
+    {
+        return (0, None);
+    }
+    if t.contains("Error: VM option")
+        || t.contains("Unrecognized VM option")
+        || t.contains("Could not create the Java Virtual Machine")
+        || t.contains("A fatal error")
+        || t.contains("Incompatible mods found!")
+        || t.contains("Crash report")
+        || t.contains("/FATAL]")
+        || t.contains("Exception in thread")
+        || t.contains("Caused by:")
+    {
+        return (2, Some(t.to_string()));
+    }
+    if t.contains("/ERROR]") || t.starts_with("Error:") || t.contains(" Error:") {
+        return (1, Some(t.to_string()));
+    }
+    (0, None)
+}
+
+async fn is_current_run(
+    run_ids: &Arc<Mutex<HashMap<String, u64>>>,
+    profile_id: &str,
+    my_run_id: u64,
+) -> bool {
+    run_ids.lock().await.get(profile_id).copied() == Some(my_run_id)
+}
+
+async fn record_error(
+    run_ids: &Arc<Mutex<HashMap<String, u64>>>,
+    errors: &Arc<Mutex<HashMap<String, (u8, String)>>>,
+    profile_id: &str,
+    my_run_id: u64,
+    line: &str,
+) -> u8 {
+    let (sev, msg_opt) = classify_error_line(line);
+    if sev > 0 {
+        if let Some(msg) = msg_opt {
+            if is_current_run(run_ids, profile_id, my_run_id).await {
+                let mut map = errors.lock().await;
+                let replace = map
+                    .get(profile_id)
+                    .map(|(old_sev, _)| sev > *old_sev)
+                    .unwrap_or(true);
+                if replace {
+                    map.insert(profile_id.to_string(), (sev, msg));
+                }
+            }
+        }
+    }
+    sev
 }
 
 impl ProcessManager {
@@ -214,6 +285,9 @@ impl ProcessManager {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
+        let my_run_id = self.run_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        self.last_errors.lock().await.remove(&profile_id);
+        self.run_ids.lock().await.insert(profile_id.clone(), my_run_id);
         self.active.lock().await.insert(profile_id.clone(), child);
         if let Some(p) = os_pid {
             self.pids.lock().await.insert(profile_id.clone(), p);
@@ -232,36 +306,32 @@ impl ProcessManager {
         );
 
         let err_ref = self.last_errors.clone();
+        let runs_ref = self.run_ids.clone();
 
         if let Some(out) = stdout {
             let app_c = app.clone();
             let pid = profile_id.clone();
             let err_c = err_ref.clone();
+            let runs_c = runs_ref.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::with_capacity(4096, out).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
                     if line.trim().is_empty() {
                         continue;
                     }
-                    let is_oom = line.contains("OutOfMemoryError");
-                    let is_err = is_oom
-                        || line.contains("/ERROR]")
-                        || line.contains("Exception")
-                        || line.contains("Error:")
-                        || line.contains("Crash report");
-                    if is_oom {
-                        err_c.lock().await.insert(
-                            pid.clone(),
-                            "Bellek yetersiz (OutOfMemoryError). RAM hedefini 640–768 MB yapabilir veya FerriteCore/Lithium/Sodium kurabilirsin.".into(),
-                        );
-                    } else if is_err && !line.contains("UncaughtExceptionHandler") {
-                        err_c.lock().await.entry(pid.clone()).or_insert_with(|| line.clone());
-                    }
+                    let sev = record_error(&runs_c, &err_c, &pid, my_run_id, &line).await;
+                    let level = if sev > 0 {
+                        "error"
+                    } else if line.contains("/WARN]") {
+                        "warn"
+                    } else {
+                        "info"
+                    };
                     let _ = app_c.emit(
                         "game-log",
                         serde_json::json!({
                             "profileId": &pid,
-                            "level": if is_err { "error" } else { "info" },
+                            "level": level,
                             "line": line
                         }),
                     );
@@ -273,24 +343,21 @@ impl ProcessManager {
             let app_c = app.clone();
             let pid = profile_id.clone();
             let err_c = err_ref.clone();
+            let runs_c = runs_ref.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::with_capacity(4096, err).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
+                    if line.trim().is_empty() {
                         continue;
                     }
-                    if trimmed.contains("OutOfMemoryError") {
-                        err_c.lock().await.insert(
-                            pid.clone(),
-                            "Bellek yetersiz (OutOfMemoryError). RAM hedefini 640–768 MB yapabilir veya FerriteCore/Lithium/Sodium kurabilirsin.".into(),
-                        );
-                    } else if !trimmed.contains("UncaughtExceptionHandler") {
-                        err_c.lock().await.entry(pid.clone()).or_insert_with(|| trimmed.to_string());
-                    }
+                    let sev = record_error(&runs_c, &err_c, &pid, my_run_id, &line).await;
                     let _ = app_c.emit(
                         "game-log",
-                        serde_json::json!({ "profileId": &pid, "level": "warn", "line": line }),
+                        serde_json::json!({
+                            "profileId": &pid,
+                            "level": if sev > 0 { "error" } else { "warn" },
+                            "line": line
+                        }),
                     );
                 }
             });
@@ -315,6 +382,11 @@ impl ProcessManager {
                 let sleep_ms = if ticks < 40 { 250 } else { 1000 };
                 ticks = ticks.saturating_add(1);
                 tokio::time::sleep(std::time::Duration::from_millis(sleep_ms)).await;
+
+                // Profil kapatılıp hızlıca yeniden açıldıysa eski izleyici döngüsünü hemen sonlandır.
+                if !is_current_run(&runs_ref, &pid_exit, my_run_id).await {
+                    break;
+                }
 
                 // Minecraft penceresi açılana kadar hızlı, sonra kaynak yükleme / fullscreen sonrası
                 // GLFW ikonu sıfırlarsa anında geri yüklemek için hafif WM_GETICON kontrolü yap.
@@ -368,17 +440,26 @@ impl ProcessManager {
                     }
                 }
 
+                if !is_current_run(&runs_ref, &pid_exit, my_run_id).await {
+                    break;
+                }
+
                 let mut guard = map_ref.lock().await;
                 match guard.get_mut(&pid_exit) {
                     Some(child) => match child.try_wait() {
                         Ok(Some(status)) => {
                             guard.remove(&pid_exit);
-                            pids_ref.lock().await.remove(&pid_exit);
                             drop(guard);
+                            pids_ref.lock().await.remove(&pid_exit);
+                            runs_ref.lock().await.remove(&pid_exit);
                             discord.clear().await;
                             let code = status.code();
                             let failed = code.map(|c| c != 0).unwrap_or(false);
-                            let last_err = err_exit.lock().await.remove(&pid_exit);
+                            let last_err = err_exit
+                                .lock()
+                                .await
+                                .remove(&pid_exit)
+                                .map(|(_, msg)| msg);
                             *status_ref.lock().await = Some(RuntimeSnapshot {
                                 profile_id: Some(pid_exit.clone()),
                                 state: if failed { "failed".into() } else { "idle".into() },
@@ -401,8 +482,9 @@ impl ProcessManager {
                         Ok(None) => continue,
                         Err(_) => {
                             guard.remove(&pid_exit);
-                            pids_ref.lock().await.remove(&pid_exit);
                             drop(guard);
+                            pids_ref.lock().await.remove(&pid_exit);
+                            runs_ref.lock().await.remove(&pid_exit);
                             discord.clear().await;
                             *status_ref.lock().await = None;
                             let _ = app_exit.emit(
@@ -413,9 +495,12 @@ impl ProcessManager {
                         }
                     },
                     None => {
-                        pids_ref.lock().await.remove(&pid_exit);
                         drop(guard);
-                        discord.clear().await;
+                        if is_current_run(&runs_ref, &pid_exit, my_run_id).await {
+                            pids_ref.lock().await.remove(&pid_exit);
+                            runs_ref.lock().await.remove(&pid_exit);
+                            discord.clear().await;
+                        }
                         break;
                     }
                 }
@@ -431,13 +516,17 @@ impl ProcessManager {
             flag.store(true, Ordering::Relaxed);
             cancelled = true;
         }
+        self.run_ids.lock().await.remove(profile_id);
         self.pids.lock().await.remove(profile_id);
+        self.last_errors.lock().await.remove(profile_id);
         let mut guard = self.active.lock().await;
         if let Some(mut child) = guard.remove(profile_id) {
             let _ = child.kill().await;
+            drop(guard);
             self.set_idle().await;
             return Ok(true);
         }
+        drop(guard);
         if cancelled {
             self.set_idle().await;
         }
