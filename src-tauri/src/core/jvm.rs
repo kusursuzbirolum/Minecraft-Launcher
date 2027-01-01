@@ -466,6 +466,7 @@ pub fn build_gc_flags(
         let mut flags = vec![
             format!("-Xms{}M", heap_min),
             format!("-Xmx{}M", heap_max),
+            "-XX:+UnlockExperimentalVMOptions".into(),
             "-XX:+UseG1GC".into(),
             "-XX:G1HeapRegionSize=1M".into(),
             "-XX:G1NewSizePercent=15".into(),

@@ -178,6 +178,7 @@ export const GC_PRESETS = [
     label: 'Düşük RAM ~500 MB (Kompakt G1GC)',
     description: '1M region ve 25 ms pause hedefli G1GC; SerialGC donmaları ve DirectMemory bozulmaları kaldırılmıştır.',
     flags: [
+      '-XX:+UnlockExperimentalVMOptions',
       '-XX:+UseG1GC',
       '-XX:G1HeapRegionSize=1M',
       '-XX:G1NewSizePercent=15',
@@ -200,6 +201,7 @@ export const GC_PRESETS = [
     label: 'Düşük RAM (G1GC · Modlu)',
     description: '2M region, string deduplication ve code-cache sınırı ile dengeli modlu performans.',
     flags: [
+      '-XX:+UnlockExperimentalVMOptions',
       '-XX:+UseG1GC',
       '-XX:G1HeapRegionSize=2M',
       '-XX:G1NewSizePercent=15',
@@ -228,6 +230,7 @@ export const GC_PRESETS = [
     label: 'G1GC (Aikar)',
     description: 'Ağır mod paketlerinde dengeli verim ve kararlı bellek yönetimi.',
     flags: [
+      '-XX:+UnlockExperimentalVMOptions',
       '-XX:+UseG1GC',
       '-XX:+ParallelRefProcEnabled',
       '-XX:MaxGCPauseMillis=200',
