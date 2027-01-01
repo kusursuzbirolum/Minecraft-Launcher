@@ -5,23 +5,24 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// Saf Rust Barium Client yapılandırması (`barium-client.json` + `options.txt`).
-/// Ek Java moduna ihtiyaç duymadan her Minecraft sürümünde (Vanilla, Fabric, Quilt, NeoForge, 26.x) çalışır.
+/// Saf Rust Barium Client yapılandırması (`barium-client.json`).
+/// Oyun içi grafik/video ayarlarını ezmez; yalnızca kullanıcının açıkça seçtiği
+/// görüş mesafesini (2–128 chunk) ve isteğe bağlı gama değerini yazar.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientProfile {
     #[serde(default = "default_schema")]
     pub schema_version: u8,
-    // Oyun performansı & options.txt
+    // İsteğe bağlı oyun içi options.txt değerleri (varsayılan olarak başlatmada dokunulmaz)
     #[serde(default)]
     pub entity_shadows: bool,
     #[serde(default)]
     pub smooth_lighting: bool,
     #[serde(default)]
     pub bob_view: bool,
-    #[serde(default = "default_zero")]
+    #[serde(default)]
     pub fov_effect_scale: f32,
-    #[serde(default = "default_zero")]
+    #[serde(default)]
     pub screen_effect_scale: f32,
     #[serde(default = "default_render_dist")]
     pub render_distance: u8,
@@ -31,9 +32,9 @@ pub struct ClientProfile {
     pub biome_blend_radius: u8,
     #[serde(default = "default_max_fps")]
     pub max_fps: u32,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub low_memory_mode: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub auto_apply_on_launch: bool,
     #[serde(default = "default_true")]
     pub auto_trim_ram: bool,
@@ -43,7 +44,7 @@ pub struct ClientProfile {
     pub ram_target_mb: u32,
     #[serde(default)]
     pub hard_ws_cap: bool,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub low_jit_mem: bool,
     #[serde(default)]
     pub full_bright: bool,
@@ -86,12 +87,11 @@ pub struct ClientProfile {
     pub hud_corner: String,
 }
 
-fn default_schema() -> u8 { 5 }
+fn default_schema() -> u8 { 6 }
 fn default_true() -> bool { true }
-fn default_zero() -> f32 { 0.0 }
-fn default_render_dist() -> u8 { 4 }
-fn default_sim_dist() -> u8 { 5 }
-fn default_max_fps() -> u32 { 90 }
+fn default_render_dist() -> u8 { 8 }
+fn default_sim_dist() -> u8 { 8 }
+fn default_max_fps() -> u32 { 120 }
 fn default_ram_target() -> u32 { 500 }
 fn default_zoom_fov() -> u8 { 25 }
 fn default_hud_scale() -> f32 { 1.0 }
@@ -102,23 +102,23 @@ fn default_corner() -> String { "top-left".to_string() }
 impl Default for ClientProfile {
     fn default() -> Self {
         Self {
-            schema_version: 5,
-            entity_shadows: false,
-            smooth_lighting: false,
-            bob_view: false,
-            fov_effect_scale: 0.0,
-            screen_effect_scale: 0.0,
-            render_distance: 4,
-            simulation_distance: 5,
-            biome_blend_radius: 0,
-            max_fps: 90,
-            low_memory_mode: true,
-            auto_apply_on_launch: true,
+            schema_version: 6,
+            entity_shadows: true,
+            smooth_lighting: true,
+            bob_view: true,
+            fov_effect_scale: 1.0,
+            screen_effect_scale: 1.0,
+            render_distance: 8,
+            simulation_distance: 8,
+            biome_blend_radius: 2,
+            max_fps: 120,
+            low_memory_mode: false,
+            auto_apply_on_launch: false,
             auto_trim_ram: true,
             strict_500_mode: true,
             ram_target_mb: 500,
             hard_ws_cap: false,
-            low_jit_mem: true,
+            low_jit_mem: false,
             full_bright: false,
             hud_enabled: true,
             fps_hud: true,
@@ -162,7 +162,8 @@ impl ClientProfile {
         Ok(())
     }
 
-    /// Java modu olmadan, doğrudan Rust ile Minecraft options.txt dosyasına maksimum RAM tasarrufu yazar.
+    /// Oyun içi grafik/yazı/parçacık ayarlarını bozmadan yalnızca kullanıcının
+    /// açıkça belirlediği renderDistance (2–128), simulationDistance (5–32) ve isteğe bağlı gamma değerini yazar.
     pub async fn apply_to_options_txt(&self, game_dir: &Path) -> Result<()> {
         tokio::fs::create_dir_all(game_dir).await?;
         let options_path = game_dir.join("options.txt");
@@ -177,42 +178,10 @@ impl ClientProfile {
             }
         }
 
-        let effective_render = if self.strict_500_mode {
-            self.render_distance.clamp(2, 5)
-        } else {
-            self.render_distance.clamp(2, 24)
-        };
-        let effective_sim = if self.strict_500_mode {
-            5
-        } else {
-            self.simulation_distance.clamp(5, 16)
-        };
-
-        map.insert("enableVsync".into(), "false".into());
-        map.insert("entityShadows".into(), self.entity_shadows.to_string());
-        map.insert("ao".into(), self.smooth_lighting.to_string());
-        map.insert("bobView".into(), self.bob_view.to_string());
-        map.insert("fovEffectScale".into(), format!("{:.2}", self.fov_effect_scale));
-        map.insert("screenEffectScale".into(), format!("{:.2}", self.screen_effect_scale));
-        map.insert("renderDistance".into(), effective_render.to_string());
-        map.insert("simulationDistance".into(), effective_sim.to_string());
-        map.insert("biomeBlendRadius".into(), self.biome_blend_radius.min(7).to_string());
-        map.insert("maxFps".into(), self.max_fps.to_string());
-        map.insert("pauseOnLostFocus".into(), "false".into());
+        map.insert("renderDistance".into(), self.render_distance.clamp(2, 128).to_string());
+        map.insert("simulationDistance".into(), self.simulation_distance.clamp(5, 32).to_string());
         if self.full_bright {
             map.insert("gamma".into(), "10.0".into());
-        }
-
-        if self.low_memory_mode || self.strict_500_mode {
-            map.insert("graphicsMode".into(), "0".into());
-            map.insert("particles".into(), "2".into());
-            map.insert("renderClouds".into(), "\"false\"".into());
-            map.insert("mipmapLevels".into(), "0".into());
-            map.insert("entityDistanceScaling".into(), "0.5".into());
-            map.insert("prioritizeChunkUpdates".into(), "0".into());
-            map.insert("onboardAccessibility".into(), "false".into());
-            map.insert("menuBackgroundBlurriness".into(), "0".into());
-            map.insert("weatherRadius".into(), "5".into());
         }
 
         let out = map

@@ -62,13 +62,24 @@ pub fn asset_subdir(kind: &str) -> Result<&'static str> {
     }
 }
 
+fn resolve_lock_path(game_dir: &Path) -> PathBuf {
+    let primary = game_dir.join("barium.lock.json");
+    if primary.exists() {
+        primary
+    } else {
+        game_dir.join("kuzgun.lock.json")
+    }
+}
+
 fn safe_filename(name: &str) -> Result<String> {
     let trimmed = name.trim();
+    let has_reserved = trimmed
+        .chars()
+        .any(|c| matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'));
     if trimmed.is_empty()
         || trimmed == "."
         || trimmed == ".."
-        || trimmed.contains('/')
-        || trimmed.contains('\\')
+        || has_reserved
         || trimmed.contains("..")
     {
         return Err(LauncherError::Process("Geçersiz dosya veya klasör adı.".into()));
@@ -265,7 +276,7 @@ pub async fn toggle_profile_file(
     }
 
     // Kilit dosyası varsa senkron tut
-    let lock_path = game_dir.join("barium.lock.json");
+    let lock_path = resolve_lock_path(game_dir);
     if lock_path.exists() {
         if let Ok(raw) = tokio::fs::read(&lock_path).await {
             if let Ok(mut val) = serde_json::from_slice::<serde_json::Value>(&raw) {
@@ -314,7 +325,7 @@ pub async fn delete_profile_asset(game_dir: &Path, kind: &str, name: &str) -> Re
     }
 
     // Kilit dosyasından da temizle
-    let lock_path = game_dir.join("barium.lock.json");
+    let lock_path = resolve_lock_path(game_dir);
     if lock_path.exists() {
         if let Ok(raw) = tokio::fs::read(&lock_path).await {
             if let Ok(mut val) = serde_json::from_slice::<serde_json::Value>(&raw) {

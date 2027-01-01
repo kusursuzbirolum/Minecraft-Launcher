@@ -42,8 +42,8 @@ export function ClientLayerView({
 
   const effectiveHeapMb =
     config.ramTargetMb <= 512
-      ? Math.min(384, Math.max(256, config.ramTargetMb))
-      : Math.max(320, config.ramTargetMb - 140);
+      ? Math.min(448, Math.max(320, config.ramTargetMb))
+      : Math.max(384, config.ramTargetMb - 128);
 
   const handleSaveAndApply = async () => {
     if (!inTauri || !activeProfile) return;
@@ -57,7 +57,7 @@ export function ClientLayerView({
       });
       setStatus({
         type: 'ok',
-        text: `Kaydedildi: ${config.strict500Mode ? `Maks. ${config.ramTargetMb} MB kilidi aktif (${effectiveHeapMb} MB heap)` : 'Standart bellek modu'} ve options.txt uygulandı.`,
+        text: `Kaydedildi: ${config.strict500Mode ? `Maks. ${config.ramTargetMb} MB kilidi aktif (${effectiveHeapMb} MB heap)` : 'Standart bellek modu'} · ${config.renderDistance} chunk (oyun içi grafik ayarları korunur).`,
       });
     } catch (err) {
       setStatus({ type: 'error', text: String(err) });
@@ -134,7 +134,7 @@ export function ClientLayerView({
             Barium Client · Maks. 500 MB
           </h1>
           <p className="mt-1 max-w-2xl text-sm text-[#94A3B8]">
-            Ek Java modu olmadan çalışan saf Rust bellek motoru: <span className="font-mono text-[#CBD5E1]">384 MB heap + C1 JIT + 160M Metaspace + 64M Direct + 32M CodeCache + unpooled Netty + 5 sn Win32 sıkıştırma</span>. Oyun penceresi ve görev çubuğu ikonu otomatik Barium ikonu olur.
+            Ek Java modu ve oyun içi grafik kısıtlaması olmadan çalışan saf Rust motoru: <span className="font-mono text-[#CBD5E1]">448 MB heap + SerialGC + 256M Metaspace + 96M CodeCache + Win32 RAM sıkıştırma</span>. Yazı/doku bozulması yapan agresif JVM bayrakları temizlenmiştir.
           </p>
         </div>
 
@@ -269,15 +269,9 @@ export function ClientLayerView({
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           <ToggleRow
             label="Maks. 500 MB Kilidi (Profil Üstüne Yazar)"
-            desc="Eski profilin 2048 MB ayarı olsa bile başlatırken otomatik ultra500 + SerialGC + 4–5 chunk sınırına kilitler."
+            desc="Eski profilin 2048 MB ayarı olsa bile başlatırken temiz ultra500 + SerialGC heap sınırına kilitler. Chunk ve grafik ayarlarına dokunmaz."
             checked={config.strict500Mode}
             onChange={(v) => setConfig((c) => ({ ...c, strict500Mode: v }))}
-          />
-          <ToggleRow
-            label="C1-Only JIT Modu (TieredStopAtLevel=1)"
-            desc="Ağır C2 derleyicisini kapatır; açılışı hızlandırır ve native JIT bellek şişmesini ciddi ölçüde keser."
-            checked={config.lowJitMem}
-            onChange={(v) => setConfig((c) => ({ ...c, lowJitMem: v }))}
           />
           <ToggleRow
             label="Basınç Odaklı Win32 RAM Sıkıştırma"
@@ -292,108 +286,101 @@ export function ClientLayerView({
             onChange={(v) => setConfig((c) => ({ ...c, hardWsCap: v }))}
           />
           <ToggleRow
-            label="Ultra Düşük RAM options.txt Modu"
-            desc="Parçacıkları, bulutları, mipmap önbelleğini, menü bulanıklığını ve chunk geçiş efektlerini kapatır."
-            checked={config.lowMemoryMode}
-            onChange={(v) => setConfig((c) => ({ ...c, lowMemoryMode: v }))}
+            label="C1-Only JIT (İsteğe Bağlı)"
+            desc="Ağır C2 derleyicisini kapatır; açılışı hızlandırır ama FPS ve doku yüklemesini etkileyebilir. Varsayılan kapalı önerilir."
+            checked={config.lowJitMem}
+            onChange={(v) => setConfig((c) => ({ ...c, lowJitMem: v }))}
           />
           <ToggleRow
-            label="Açılışta Otomatik Uygula"
-            desc="Her oyun açılışında bu ayarları doğrudan Rust ile options.txt dosyasına yazar."
+            label="Açılışta Sadece Chunk ve Gamma Yaz"
+            desc="Açıkken yalnızca görüş/simülasyon mesafesi (ve açıksa FullBright) options.txt'ye yazılır. Oyun içi grafik ayarları asla ezilmez."
             checked={config.autoApplyOnLaunch}
             onChange={(v) => setConfig((c) => ({ ...c, autoApplyOnLaunch: v }))}
           />
           <ToggleRow
             label="Gece Görüşü (FullBright)"
-            desc="options.txt üzerinden gama değerini yükseltir; ek mod olmadan mağaraları aydınlık gösterir."
+            desc="options.txt üzerinden yalnızca gamma değerini yükseltir; ek mod olmadan mağaraları aydınlık gösterir."
             checked={config.fullBright}
             onChange={(v) => setConfig((c) => ({ ...c, fullBright: v }))}
-          />
-          <ToggleRow
-            label="Varlık Gölgeleri"
-            desc="Kapalı tutmak kalabalık alanlarda işlemci ve bellek yükünü azaltır."
-            checked={config.entityShadows}
-            onChange={(v) => setConfig((c) => ({ ...c, entityShadows: v }))}
           />
         </div>
       </div>
 
-      {/* Sliders */}
-      <section className="grid grid-cols-1 gap-6 rounded-xl border border-[#232E3D] bg-[#121820] p-6 md:grid-cols-2">
-        <div>
-          <div className="flex justify-between text-xs text-[#CBD5E1]">
-            <span>Maksimum FPS Sınırı</span>
-            <span className="font-mono tabular-nums">{config.maxFps} FPS</span>
+      {/* Chunk Sliders (up to 128) */}
+      <section className="space-y-5 rounded-xl border border-[#232E3D] bg-[#121820] p-6">
+        <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+          <div>
+            <div className="flex justify-between text-xs text-[#CBD5E1]">
+              <span>Görüş Mesafesi (Render Distance)</span>
+              <span className="font-mono text-[#10B981] tabular-nums">{config.renderDistance} chunk</span>
+            </div>
+            <input
+              type="range"
+              min={2}
+              max={128}
+              step={1}
+              value={Math.min(128, Math.max(2, config.renderDistance))}
+              onChange={(e) =>
+                setConfig((c) => ({ ...c, renderDistance: Number(e.target.value) }))
+              }
+              className="mt-2 w-full accent-[#10B981]"
+            />
+            <div className="mt-2.5 flex flex-wrap gap-1.5">
+              {[4, 8, 16, 32, 64, 128].map((val) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setConfig((c) => ({ ...c, renderDistance: val }))}
+                  className={`rounded-md border px-2.5 py-1 font-mono text-[11px] transition-colors ${
+                    config.renderDistance === val
+                      ? 'border-[#10B981] bg-[#10B981]/20 text-[#22C55E]'
+                      : 'border-[#232E3D] bg-[#0B0F14] text-[#94A3B8] hover:border-[#334155] hover:text-[#CBD5E1]'
+                  }`}
+                >
+                  {val}
+                </button>
+              ))}
+            </div>
           </div>
-          <input
-            type="range"
-            min={30}
-            max={240}
-            step={10}
-            value={config.maxFps}
-            onChange={(e) => setConfig((c) => ({ ...c, maxFps: Number(e.target.value) }))}
-            className="mt-2 w-full accent-[#10B981]"
-          />
+
+          <div>
+            <div className="flex justify-between text-xs text-[#CBD5E1]">
+              <span>Simülasyon Mesafesi (Simulation Distance)</span>
+              <span className="font-mono text-[#10B981] tabular-nums">{config.simulationDistance} chunk</span>
+            </div>
+            <input
+              type="range"
+              min={5}
+              max={32}
+              step={1}
+              value={Math.min(32, Math.max(5, config.simulationDistance))}
+              onChange={(e) =>
+                setConfig((c) => ({ ...c, simulationDistance: Number(e.target.value) }))
+              }
+              className="mt-2 w-full accent-[#10B981]"
+            />
+            <div className="mt-2.5 flex flex-wrap gap-1.5">
+              {[5, 8, 12, 16, 24, 32].map((val) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setConfig((c) => ({ ...c, simulationDistance: val }))}
+                  className={`rounded-md border px-2.5 py-1 font-mono text-[11px] transition-colors ${
+                    config.simulationDistance === val
+                      ? 'border-[#10B981] bg-[#10B981]/20 text-[#22C55E]'
+                      : 'border-[#232E3D] bg-[#0B0F14] text-[#94A3B8] hover:border-[#334155] hover:text-[#CBD5E1]'
+                  }`}
+                >
+                  {val}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
 
-        <div>
-          <div className="flex justify-between text-xs text-[#CBD5E1]">
-            <span>Görüş Mesafesi (Chunk RAM&apos;ini en çok etkiler)</span>
-            <span className="font-mono tabular-nums">
-              {config.strict500Mode ? Math.min(config.renderDistance, 5) : config.renderDistance} chunk
-            </span>
-          </div>
-          <input
-            type="range"
-            min={2}
-            max={config.strict500Mode ? 5 : 24}
-            step={1}
-            value={config.strict500Mode ? Math.min(config.renderDistance, 5) : config.renderDistance}
-            onChange={(e) =>
-              setConfig((c) => ({ ...c, renderDistance: Number(e.target.value) }))
-            }
-            className="mt-2 w-full accent-[#10B981]"
-          />
-        </div>
-
-        <div>
-          <div className="flex justify-between text-xs text-[#CBD5E1]">
-            <span>Simülasyon Mesafesi</span>
-            <span className="font-mono tabular-nums">
-              {config.strict500Mode ? 5 : config.simulationDistance} chunk
-            </span>
-          </div>
-          <input
-            type="range"
-            min={5}
-            max={config.strict500Mode ? 5 : 16}
-            step={1}
-            disabled={config.strict500Mode}
-            value={config.strict500Mode ? 5 : config.simulationDistance}
-            onChange={(e) =>
-              setConfig((c) => ({ ...c, simulationDistance: Number(e.target.value) }))
-            }
-            className="mt-2 w-full accent-[#10B981] disabled:opacity-50"
-          />
-        </div>
-
-        <div>
-          <div className="flex justify-between text-xs text-[#CBD5E1]">
-            <span>Biyom Karışım Yarıçapı</span>
-            <span className="font-mono tabular-nums">{config.biomeBlendRadius}</span>
-          </div>
-          <input
-            type="range"
-            min={0}
-            max={5}
-            step={1}
-            value={config.biomeBlendRadius}
-            onChange={(e) =>
-              setConfig((c) => ({ ...c, biomeBlendRadius: Number(e.target.value) }))
-            }
-            className="mt-2 w-full accent-[#10B981]"
-          />
-        </div>
+        <p className="border-t border-[#232E3D] pt-3 text-xs leading-relaxed text-[#94A3B8]">
+          Not: Standart (Vanilla) Minecraft&apos;ın oyun içi kaydırıcısı en fazla <span className="font-mono text-[#CBD5E1]">32 chunk</span> destekler. <span className="font-mono text-[#CBD5E1]">64–128 chunk</span> değerleri doğrudan <span className="font-mono text-[#CBD5E1]">options.txt</span> dosyasına yazılır; Distant Horizons veya Bobby gibi uzak görüş modlarıyla birlikte kullanıldığında daha fazla RAM gerekir.
+        </p>
       </section>
     </div>
   );

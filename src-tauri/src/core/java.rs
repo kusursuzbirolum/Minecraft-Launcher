@@ -133,7 +133,10 @@ pub fn parse_java_major(version_output: &str) -> Option<u8> {
     let rest = &version_output[first_quote..];
     let end_quote = rest.find('"')?;
     let ver = &rest[..end_quote];
-    let parts: Vec<&str> = ver.split('.').collect();
+    let parts: Vec<&str> = ver
+        .split(['.', '-', '+', ' '])
+        .filter(|s| !s.is_empty())
+        .collect();
     if parts.first()? == &"1" {
         parts.get(1)?.parse::<u8>().ok()
     } else {

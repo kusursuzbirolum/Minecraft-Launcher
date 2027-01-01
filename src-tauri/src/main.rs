@@ -941,7 +941,7 @@ async fn run_launch_pipeline(
     let low_jit_mem = if client_cfg_path.exists() {
         client_cfg.low_jit_mem
     } else {
-        req.low_jit_mem.unwrap_or(true)
+        req.low_jit_mem.unwrap_or(false)
     };
 
     // Profile özel geçersiz kılmalar (strict_500_mode açıksa eski 2048 MB değerleri otomatik sıkıştırılır)

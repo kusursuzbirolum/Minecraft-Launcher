@@ -42,8 +42,8 @@ export function buildJvmPreview(
   const isUltra = jvm.gcPreset === 'ultra500' || (jvm.gcPreset === 'lowmem' && jvm.maxRamMb <= 576);
   const effectiveMax = isUltra
     ? jvm.maxRamMb <= 512
-      ? Math.min(384, Math.max(256, jvm.maxRamMb))
-      : Math.max(320, jvm.maxRamMb - 140)
+      ? Math.min(448, Math.max(320, jvm.maxRamMb))
+      : Math.max(384, jvm.maxRamMb - 128)
     : jvm.maxRamMb;
   const effectiveMin = isUltra
     ? Math.min(jvm.minRamMb, 64, effectiveMax)

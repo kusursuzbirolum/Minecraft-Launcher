@@ -211,7 +211,7 @@ export const tauriApi = {
         strict500Mode: req.strict500Mode ?? true,
         ramTargetMb: req.ramTargetMb ?? 500,
         hardWsCap: req.hardWsCap ?? false,
-        lowJitMem: req.lowJitMem ?? true,
+        lowJitMem: req.lowJitMem ?? false,
       },
     }),
 
